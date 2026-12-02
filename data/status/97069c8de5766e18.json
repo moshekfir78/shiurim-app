@@ -1,1 +1,1 @@
-{"etzion:59813": {"status": "working", "at": "2026-12-02T18:42:15.651757+00:00", "issue": null}}
+{"etzion:59813": {"status": "done", "at": "2026-12-02T18:43:18.554789+00:00", "issue": null, "seconds": 50, "audioSeconds": 1453, "model": "gemini-3-flash-preview", "source": "Gemini · מהיר", "mode": "fast"}}
