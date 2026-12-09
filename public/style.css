@@ -344,3 +344,8 @@ h1.page+.muted+.badges{margin:6px 0 10px}
 .ex-opts{margin:4px 0 12px;display:flex;flex-direction:column;gap:6px}
 .ex-mode{padding-inline-start:22px;display:flex;flex-direction:column;gap:4px}
 .ex-opts label.row,.ex-mode label.row{align-items:center;gap:8px;cursor:pointer}
+
+/* holiday shortcuts beside the weekly-parsha card */
+.scards{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px}
+.scards .parcard{margin:0;min-width:0;flex:1 1 150px}
+.holcard{background:linear-gradient(180deg,#fbfcfd,#f3f6f8)}

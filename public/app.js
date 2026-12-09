@@ -198,7 +198,149 @@ function list(base, key, grouped) {
 function topicTiles(ids, base) {
   return `<div class="grid">${ids.map(id => { const n = base.filter(s => (s.tp || []).includes(id)).length; return n ? `<a class="tile tt" style="--c:${tColor(id)}" href="#/topics/${encodeURIComponent(id)}${location.hash.includes('?') ? '?' + Q : ''}"><div class="t">${esc(topicName(id))}</div><div class="n">${n} שיעורים</div></a>` : '' }).join('')}</div>`;
 }
+// ---------- holiday shortcuts (beside the weekly-parsha card) ----------
+// Hebrew dates are computed on the device with the built-in Hebrew calendar (Intl, Israel time), so it is free and offline.
+// Each holiday has a "window": from `lead` days before its first day until its last day. While a window is open, a card
+// like the parsha card links to #/chag/<id>, a list of the shiurim about that holiday (title / tags / category keywords).
+const HEB_FMT = new Intl.DateTimeFormat('en-u-ca-hebrew', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Jerusalem' });
+const IL_FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' });
+const DAY = 86400000;
+const hebLeap = y => ((7 * y + 1) % 19) < 7;
+function hebOf(ms) {
+  const p = Object.fromEntries(HEB_FMT.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+  const y = +p.year, leap = hebLeap(y), n = p.month;
+  let m;
+  if (n === 'Tishri') m = 1; else if (n === 'Heshvan') m = 2; else if (n === 'Kislev') m = 3; else if (n === 'Tevet') m = 4; else if (n === 'Shevat') m = 5;
+  else if (n === 'Adar' || n === 'Adar I') m = 6; else if (n === 'Adar II') m = 7;
+  else m = ({ Nisan: 7, Iyar: 8, Sivan: 9, Tamuz: 10, Av: 11, Elul: 12 })[n] + (leap ? 1 : 0);
+  return { y, m, d: +p.day, leap, adar: leap ? 7 : 6, name: n };
+}
+const ilNoon = ms => Date.parse(IL_FMT.format(new Date(ms)) + 'T12:00:00Z');   // noon UTC of the Israel calendar day
+// debug / testing: ?today=YYYY-MM-DD (query string, before the #) pretends it is that day
+function todayMs() { const q = new URLSearchParams(location.search).get('today'); return ilNoon(q && /^\d{4}-\d{2}-\d{2}$/.test(q) ? Date.parse(q + 'T12:00:00Z') : Date.now()) }
+const HP = "(?<![א-ת])[והבלמשכ]?(?:", HE = ")(?![א-ת])";
+const hw = (...a) => new RegExp(HP + a.join('|') + HE);
+const hnorm = x => String(x || '').replace(/[״“”]/g, '"').replace(/[׳’]/g, "'").replace(/\u00a0/g, ' ');
+// dow: 0=Sunday … 6=Saturday
+const HOLIDAYS = [
+  { id: 'elul', name: 'חודש אלול', icon: '📯', start: h => [h.leap ? 13 : 12, 1], end: h => [h.leap ? 13 : 12, 29], lead: 0,
+    t: hw('אלול', 'סליחות'), c: hw('אלול', 'סליחות'), dateOnly: true },
+  { id: 'rh', name: 'ראש השנה', icon: '🍎', start: () => [1, 1], end: () => [1, 2], lead: 21,
+    t: hw('ראש השנה', 'ר"ה', 'ימים נוראים', 'שופר', 'תקיעת שופר', 'תשליך'), c: hw('ראש השנה', 'ימים נוראים'), neg: hw('מסכת ראש השנה') },
+  { id: 'kippur', name: 'יום הכיפורים', icon: '🤍', start: () => [1, 10], end: () => [1, 10], lead: 7,
+    t: hw('יום כיפור', 'יום הכיפורים', 'יום כפור', 'יום הכפורים', 'יוה"כ', 'יו"כ', 'עשרת ימי תשובה', 'שבת שובה', 'שבת תשובה', 'כל נדרי', 'ספר יונה'),
+    c: hw('יום כיפור', 'יום הכיפורים') },
+  { id: 'sukkot', name: 'סוכות ושמחת תורה', icon: '🌿', start: () => [1, 15], end: () => [1, 22], lead: 10,
+    t: hw('סוכות', 'סוכה', 'ארבעת המינים', 'ארבעה מינים', 'שמיני עצרת', 'שמחת תורה', 'הושענא רבה', 'הושענות', 'שמחת בית השואבה', 'אושפיזין'),
+    c: hw('סוכות', 'שמחת תורה', 'שמיני עצרת'), neg: hw('מסכת סוכה') },
+  { id: 'chanuka', name: 'חנוכה', icon: '🕎', start: () => [3, 25], len: 8, lead: 14,
+    t: hw('חנוכה', 'דחנוכה', 'חנוכת', 'חשמונא[יהםת]+', 'מתתיהו', 'מכבים', 'פך השמן', 'על הניסים', 'אנטיוכוס'), c: hw('חנוכה'),
+    neg: /חנוכת[\s\-]+(?:הבית|התערוכה|המשכן|המקדש|המזבח|בית)/ },
+  { id: 'tu', name: 'ט"ו בשבט', icon: '🌳', start: () => [5, 15], end: () => [5, 15], lead: 10,
+    t: hw('ט"ו בשבט', 'טו בשבט', 'חמשה עשר בשבט', 'ראש השנה לאילנות'), c: hw('ט"ו בשבט', 'טו בשבט') },
+  { id: 'purim', name: 'פורים וארבע פרשיות', icon: '🎭', start: h => [h.adar, 14], end: h => [h.adar, 15], lead: 21,
+    t: hw('פורים', 'מגילת אסתר', 'מגילה בגולה', 'משלוח מנות', 'מתנות לאביונים', 'תענית אסתר', 'ארבע פרשיות', 'פרשת זכור', 'פרשת שקלים', 'פרשת פרה', 'פרשת החודש',
+      'שבת זכור', 'שבת שקלים', 'חודש אדר', 'משנכנס אדר'),
+    c: hw('פורים', 'מגילת אסתר', 'תענית אסתר', 'ארבע פרשיות') },
+  { id: 'pesach', name: 'פסח', icon: '🍷', start: h => [h.leap ? 8 : 7, 15], end: h => [h.leap ? 8 : 7, 21], lead: 30,
+    t: hw('פסח', 'הגדה של פסח', 'ההגדה', 'ליל הסדר', 'יציאת מצרים', 'חמץ', 'מצה', 'שבת הגדול', 'קריעת ים סוף', 'שביעי של פסח'), c: hw('פסח'),
+    neg: hw('פסח שני', 'מסכת פסחים') },
+  { id: 'omer', name: 'ספירת העומר', icon: '🌾', start: h => [h.leap ? 8 : 7, 16], end: h => [h.leap ? 10 : 9, 5], lead: 0,
+    t: hw('ספירת העומר', 'העומר', 'ל"ג בעומר', 'לג בעומר', 'רבי שמעון בר יוחאי', 'רשב"י', 'תלמידי רבי עקיבא'), c: hw('ספירת העומר', 'עומר') },
+  { id: 'atzmaut', name: 'ימי הזיכרון, העצמאות וירושלים', icon: '🇮🇱', start: h => [h.leap ? 8 : 7, 27], end: h => [h.leap ? 9 : 8, 28], lead: 7, national: true,
+    t: hw('יום העצמאות', 'יום ירושלים', 'יום הזיכרון', 'יום הזכרון', 'יום השואה', 'הקמת המדינה', 'שחרור ירושלים', 'איחוד ירושלים'),
+    c: hw('יום העצמאות', 'יום ירושלים', 'יום הזיכרון', 'זיכרון ועצמאות', 'יום השואה') },
+  { id: 'shavuot', name: 'שבועות', icon: '📜', start: h => [h.leap ? 10 : 9, 6], end: h => [h.leap ? 10 : 9, 6], lead: 10,
+    t: hw('שבועות', 'מתן תורה', 'מגילת רות', 'מעמד הר סיני', 'קבלת התורה'), c: hw('שבועות ומתן תורה', 'חג השבועות'),
+    neg: hw('שלושת השבועות', 'שלשת השבועות', 'מסכת שבועות', 'נדרים שבועות', 'שבועות ונדרים', 'שלש שבועות', 'שבועת', 'שבועה') },
+  { id: 'tisha', name: 'בין המצרים ותשעה באב', icon: '🕊️', start: h => [h.leap ? 11 : 10, 17], end: h => [h.leap ? 12 : 11, 10], lead: 7,
+    t: hw('תשעה באב', "ט' באב", 'ט באב', 'בין המצרים', 'שלושת השבועות', 'שלשת השבועות', 'החורבן', 'חורבן הבית', 'חורבן בית המקדש', 'מגילת איכה', 'קינות', 'י"ז בתמוז'),
+    c: hw('תשעה באב', 'בין המצרים', 'שלושת השבועות', 'שלשת השבועות', 'מגילת איכה') },
+];
+// civil dates (Israel) of every Hebrew [month, day] within ±450 days of today, keyed "y|m|d"
+let HC = { key: '', map: null };
+function hebCal(t0) {
+  const key = String(t0); if (HC.key === key) return HC.map;
+  const map = new Map();
+  for (let ms = t0 - 450 * DAY; ms <= t0 + 450 * DAY; ms += DAY) { const h = hebOf(ms); const k = h.y + '|' + h.m + '|' + h.d; if (!map.has(k)) map.set(k, { ms, dow: new Date(ms).getUTCDay(), h }) }
+  HC = { key, map }; return map;
+}
+function holWindow(H, t0) {
+  const cal = hebCal(t0), th = hebOf(t0);
+  let best = null;
+  for (const y of [th.y - 1, th.y, th.y + 1]) {
+    const hy = { leap: hebLeap(y), adar: hebLeap(y) ? 7 : 6 };
+    const [sm, sd] = H.start(hy); const s = cal.get(y + '|' + sm + '|' + sd); if (!s) continue;
+    let e;
+    if (H.len) e = { ms: s.ms + (H.len - 1) * DAY };
+    else { const [em, ed] = H.end(hy); e = cal.get(y + '|' + em + '|' + ed) }
+    if (!e) continue;
+    let from = s.ms - (H.lead || 0) * DAY;
+    if (H.from) { const [fm, fd] = H.from(hy); const f = cal.get(y + '|' + fm + '|' + fd); if (f) from = f.ms }
+    let end = e.ms;
+    if (H.national) {   // civil days move to avoid Shabbat: Yom HaShoah (Thu if Fri), Yom HaZikaron/Atzmaut (Wed if Thu/Fri), Yom Yerushalayim (Thu if Fri/Shabbat)
+      const dow = ms => new Date(ms).getUTCDay();
+      if (dow(s.ms) === 5) from -= DAY;
+      if (dow(end) === 5 || dow(end) === 6) end -= dow(end) === 5 ? DAY : 2 * DAY;
+    }
+    const w = { start: s.ms, end, from };
+    if (t0 >= from && t0 <= end) return { ...w, active: true };
+    if (t0 < from && (!best || from < best.from)) best = w;
+  }
+  return best ? { ...best, active: false } : null;
+}
+function activeHolidays(t0 = todayMs()) {
+  return HOLIDAYS.map(H => ({ H, w: holWindow(H, t0) })).filter(x => x.w && x.w.active)
+    .sort((a, b) => (a.w.start - b.w.start) || (a.w.end - b.w.end));
+}
+// matching: title keywords, or a tag / category named after the holiday; `neg` drops known false friends
+// (e.g. "חנוכת הבית" is not Hanukkah) unless the shiur sits in a category of that holiday.
+function holCatSegs(s) { return catPath(s.cat).slice(1).map(c => hnorm(c.title)) }
+const ELUL_DATE = /(?:מתאריך|מיום)\s[^|]{0,30}אלול|(?:^|[\s\-|])[א-ת]{1,2}"?[א-ת]?\s+ב?אלול\s+תש/g;
+function holMatch(H, s) {
+  const title = hnorm(s.title), tg = (s.tags || []).map(hnorm), segs = holCatSegs(s);
+  let tTitle = title;
+  // Elul: a date stamp like "שיעור מתאריך כ״ו באלול תשס״ו" is not a shiur about Elul
+  if (H.dateOnly) tTitle = title.replace(ELUL_DATE, ' ');
+  const inTitle = H.t.test(tTitle), inTag = tg.some(x => H.c.test(x)), inCat = segs.some(x => H.c.test(x));
+  if (!inTitle && !inTag && !inCat) return false;
+  if (H.neg) {
+    const full = [tTitle, ...tg, ...segs].join(' ');
+    if (H.neg.test(full) && !(inCat && !segs.some(x => H.neg.test(x)))) return false;
+  }
+  return true;
+}
+const holShiurim = H => byRav(DB.shiurim).filter(s => holMatch(H, s));
+const holById = id => HOLIDAYS.find(H => H.id === id);
+const hebDayLabel = ms => { const h = hebOf(ms); const M = { Tishri: 'תשרי', Heshvan: 'חשוון', Kislev: 'כסלו', Tevet: 'טבת', Shevat: 'שבט', Adar: 'אדר', 'Adar I': 'אדר א׳', 'Adar II': 'אדר ב׳', Nisan: 'ניסן', Iyar: 'אייר', Sivan: 'סיוון', Tamuz: 'תמוז', Av: 'אב', Elul: 'אלול' }; const D = ['', 'א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ז׳', 'ח׳', 'ט׳', 'י׳', 'י״א', 'י״ב', 'י״ג', 'י״ד', 'ט״ו', 'ט״ז', 'י״ז', 'י״ח', 'י״ט', 'כ׳', 'כ״א', 'כ״ב', 'כ״ג', 'כ״ד', 'כ״ה', 'כ״ו', 'כ״ז', 'כ״ח', 'כ״ט', 'ל׳']; return D[h.d] + ' ב' + (M[h.name] || h.name) };
+function holWhen(w, t0) {
+  if (t0 < w.start) { const n = Math.round((w.start - t0) / DAY); return n === 1 ? 'מתחיל מחר' : 'בעוד ' + n + ' ימים' }
+  if (w.end > w.start) return 'עכשיו · עד ' + hebDayLabel(w.end);
+  return 'היום';
+}
+// at most 2 holiday cards: holidays in progress first (the one that ends soonest first), then the nearest upcoming
+function shownHolidays(t0 = todayMs()) {
+  const act = activeHolidays(t0).filter(({ H }) => holShiurim(H).length);
+  const now = act.filter(x => t0 >= x.w.start).sort((a, b) => a.w.end - b.w.end);
+  const soon = act.filter(x => t0 < x.w.start).sort((a, b) => a.w.start - b.w.start);
+  return [...now, ...soon].slice(0, 2);
+}
+function holCards() {
+  const t0 = todayMs();
+  return shownHolidays(t0).map(({ H, w }) => `<a class="parcard holcard" href="#/chag/${H.id}"><div class="lbl">${esc(holWhen(w, t0))}</div>
+    <div class="nm">${H.icon} ${esc(H.name)}</div><div class="lbl">${holShiurim(H).length} שיעורים ›</div></a>`).join('');
+}
+function shortcutCards() { const p = parCard(), h = holCards(); return h ? `<div class="scards">${p}${h}</div>` : p }
+
 const views = {
+  chag(id) {
+    const H = holById(id); if (!H) return '<div class="empty">החג לא נמצא</div>';
+    const t0 = todayMs(), w = holWindow(H, t0), pool = holShiurim(H);
+    const when = w && t0 >= w.from && t0 <= w.end ? holWhen(w, t0) : '';
+    return `<nav class="crumbs"><a href="#/">בית</a><span class="sep">›</span><span>חגים ומועדים</span></nav>` + ravChips() +
+      `<h1 class="page">${H.icon} ${esc(H.name)}${when ? ` <span class="badge">${esc(when)}</span>` : ''}</h1>` +
+      (pool.length ? list(DB.shiurim.filter(s => holMatch(H, s)), 'chag' + H.id, false) : '<div class="empty">אין עדיין שיעורים לחג זה</div>');
+  },
   topics(id) {
     const base = byRav(DB.shiurim);
     if (!id) {
@@ -215,7 +357,7 @@ const views = {
   par(i) {
     const cur = (currentParasha() || { par: [] }).par;
     if (i === '' || i === undefined) {
-      let h = ravChips() + parCard() + `<h1 class="page">פרשת השבוע</h1>`;
+      let h = ravChips() + shortcutCards() + `<h1 class="page">פרשת השבוע</h1>`;
       ['בראשית', 'שמות', 'ויקרא', 'במדבר', 'דברים'].forEach(book => {
         h += `<h2 class="sec">ספר ${book}</h2><div class="pgrid">` + DB.parashot.map((p, k) => [p, k]).filter(([p]) => p.book === book).map(([p, k]) => {
           const n = parShiurim(k).length;
@@ -236,7 +378,7 @@ const views = {
     const cont = Object.entries(pos).filter(([u]) => !curRav() || (byUid[u] || {}).rav === curRav()).filter(([u, p]) => byUid[u] && p.d && p.t > 15 && p.t < p.d - 20)
       .sort((a, b) => b[1].at - a[1].at).slice(0, 5).map(([u]) => byUid[u]);
     const r = curRav();
-    let h = skCard() + ravChips() + parCard();
+    let h = skCard() + ravChips() + shortcutCards();
     const rc = recents(), recent = Object.keys(rc).filter(u => byUid[u] && (!curRav() || byUid[u].rav === curRav())).sort((a, b) => rc[b] - rc[a]).slice(0, 10).map(u => byUid[u]);
     if (recent.length) h += `<h2 class="sec">לאחרונה</h2><div class="list">${recent.map(item).join('')}</div>`;
     else if (cont.length) h += `<h2 class="sec">המשך האזנה</h2><div class="list">${cont.map(item).join('')}</div>`;
@@ -518,7 +660,7 @@ function parentRoute() {
   const h = location.hash.replace(/^#\/?/, '').split('?')[0], p = h.split('/');
   if (p[0] === 's') { const s = byUid[decodeURIComponent(p.slice(1).join('/'))]; return s && s.cat ? '#/cat/' + encodeURIComponent(s.cat) : '#/' }
   if (p[0] === 'cat' && p[1]) { const c = DB.categories[decodeURIComponent(p.slice(1).join('/'))]; return c && c.parent ? '#/cat/' + encodeURIComponent(c.parent) : '#/cat' }
-  if ((p[0] === 'topics' || p[0] === 'par') && p[1]) return '#/' + p[0];
+  if ((p[0] === 'topics' || p[0] === 'par' || p[0] === 'chag') && p[1]) return '#/' + p[0];
   return '#/';
 }
 window.goBack = () => { const sh = document.querySelector('.sheet.open'); if (sh) { sh.classList.remove('open'); return } navD() > 0 ? history.back() : (location.hash = parentRoute()) };
