@@ -94,6 +94,88 @@ def _dedupe(raw):
     return [t for _, t in out], sum(pairs.values())
 items, merged = _dedupe(raw)
 
+# ---- extra dedupe for the two rabbis added on 2026-12-17 (amitai, vered) only: the same shiur is published on the
+# yeshiva site / podcast and on YouTube with differently worded titles ("מחצית השקל" vs "הרב דוד אמיתי | פרשת משפטים | מחצית השקל").
+# Same shiur when: close dates (<=7 days), near-equal duration, and similar titles once the rabbi's name and series names are
+# removed. Different episode numbers / part letters, or different Hebrew date/year stamps in the titles, block a merge.
+_XD_RAVS = ("amitai", "vered")
+_XD_NAMES = {"amitai": r'הרב\s+דוד\s+אמיתי|מו"ר\s+הרב\s+דוד\s+אמתי\s+שליט"א|הרב\s+דוד\s+אמתי(\s+שליט"א)?|ר\'\s*דוד\s+אמתי|דוד\s+אמיתי|דוד\s+אמתי',
+             "vered": r'הרב\s+אי[י]?ל\s+וו?רד'}
+_XD_SER = r'נפש הפרשה|שם משמואל|כה עשו חכמינו|לחיות עם התנ"ך|מי השילוח|שפת אמת|סיפורי חסידים|תניא|חסידות בפרשת השבוע|חסידות בפ"ש|חסידות'
+_XD_HEBN = {'א': 1, 'ב': 2, 'ג': 3, 'ד': 4, 'ה': 5, 'ו': 6, 'ז': 7, 'ח': 8, 'ט': 9, 'י': 10}
+_XD_MON = '(?:תשרי|חשון|חשוון|כסלו|טבת|שבט|אדר|ניסן|אייר|סיון|סיוון|תמוז|אב|אלול)'
+def _xd_norm(t, rav):
+    t = t.replace('“', '"').replace('”', '"').replace('׳', "'").replace('״', '"')
+    t = re.sub(_XD_NAMES[rav], '', t)
+    t = re.sub(_XD_SER, '', t)
+    t = re.sub(r'[^\u0590-\u05FF0-9"\']+', ' ', t)
+    return re.sub(r'\s+', ' ', t).strip()
+def _xd_parts(t):
+    out = set(re.findall(r'\d+', t))
+    for m in re.finditer(r'(?:חלק|שיעור)\s*([א-ת])[\'\"׳]?(?!\w)', t): out.add(str(_XD_HEBN.get(m.group(1), m.group(1))))
+    for m in re.finditer(r'-\s*(\d+)\b', t): out.add(m.group(1))
+    return out
+def _xd_date(s):
+    try: return datetime.date.fromisoformat(s["date"][:10]) if s.get("date") else None
+    except ValueError: return None
+def _xd_contained(a, b):
+    s, l = (a, b) if len(a) <= len(b) else (b, a)
+    return len(s) >= 8 and s in l
+def _xd_stamps(t):
+    t = t.replace('׳', "'").replace('״', '"')
+    days = {re.sub(r"[\s'\"]", '', m) for m in re.findall(r"(?:^|\s)([א-ת]{1,2}['\"]?)\s+" + _XD_MON, ' ' + t)}
+    yrs = {re.sub(r"['\"]", '', m) for m in re.findall(r"תש[פצ]['\"]?[א-ת](?![א-ת])", t)}
+    return days, yrs
+def _xd_isdup(a, b, rav):
+    da, db = _xd_date(a), _xd_date(b)
+    dd = abs((da - db).days) if da and db else None
+    if dd is not None and dd > 7: return False
+    x, y = a.get("duration") or 0, b.get("duration") or 0
+    na, nb = _xd_norm(a["title"], rav), _xd_norm(b["title"], rav)
+    pa, pb = _xd_parts(a["title"]), _xd_parts(b["title"])
+    (d1, y1), (d2, y2) = _xd_stamps(a["title"]), _xd_stamps(b["title"])
+    if (d1 and d2 and not d1 & d2) or (y1 and y2 and not y1 & y2): return False
+    if pa and pb and pa != pb: return False
+    A, B = set(na.split()), set(nb.split())
+    s = len(A & B) / max(1, min(len(A), len(B)))
+    c = _xd_contained(na, nb) or (len(A) >= 2 and len(B) >= 2 and (A <= B or B <= A))
+    if x and y:
+        diff = abs(x - y)
+        if diff <= 3 and (s >= 0.6 or c): return True
+        if diff <= 75 and (s >= 0.8 or c) and dd is not None and dd <= 7 and not (a.get("source") == b.get("source") and s < 0.85 and not c): return True
+        if diff <= 3 and (s >= 0.67 or c) and dd is None: return True
+        return False
+    return (s >= 0.85 or c) and dd is not None and dd <= 7
+def _xd_dedupe(items):
+    kind = lambda s: 0 if not s.startswith(("youtube", "spotify", "podcast")) else 1 if s.startswith("podcast") else 2 if s.startswith("spotify") else 3
+    drop, n_merged = set(), collections.Counter()
+    for rav in _XD_RAVS:
+        idx = [i for i, r in enumerate(items) if r.get("rav") == rav]
+        par = {i: i for i in idx}
+        def f(x):
+            while par[x] != x: x = par[x]
+            return x
+        for p, i in enumerate(idx):
+            for j in idx[p + 1:]:
+                if f(i) != f(j) and _xd_isdup(items[i], items[j], rav): par[f(j)] = f(i)
+        groups = collections.defaultdict(list)
+        for i in idx: groups[f(i)].append(i)
+        for g in groups.values():
+            if len(g) < 2: continue
+            g.sort(key=lambda i: (bool(items[i].get("text")), kind(items[i]["source"]), not items[i].get("audio"), i))
+            tgt = items[g[0]]
+            for i in g[1:]:
+                r = items[i]
+                for k in ("youtube", "spotify", "spotifyVideo", "soundcloud", "duration"):
+                    if r.get(k) and not tgt.get(k): tgt[k] = r[k]
+                if r.get("audio") and not tgt.get("audio"): tgt["audio"] = r["audio"]
+                if r.get("pageUrl") and r["pageUrl"] != tgt.get("pageUrl") and r["pageUrl"] not in tgt.get("alsoAt", []):
+                    tgt["alsoAt"] = tgt.get("alsoAt", []) + [r["pageUrl"]]
+                drop.add(i); n_merged[rav] += 1
+    print("extra dedupe (amitai/vered):", dict(n_merged))
+    return [r for i, r in enumerate(items) if i not in drop]
+items = _xd_dedupe(items)
+
 
 # YouTube playability (data/yt_embed.json, refreshed daily by importers/yt_embed_check.js in a real embedded player):
 # deleted/private videos (seen twice in a row) lose their YouTube media; owner-disabled embeds are marked ytNoEmbed so the

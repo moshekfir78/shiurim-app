@@ -3269,5 +3269,20 @@
    "Dr. Jonathan Grossman"
   ],
   "minDur": 480
+ },
+ {
+  "id": "meir-vered",
+  "rav": "vered",
+  "name": "כל שיעורי הרב אייל ורד - ערוץ מאיר",
+  "feed": "https://www.spreaker.com/show/5957838/episodes/feed",
+  "titleMustContain": [
+   "ורד"
+  ]
+ },
+ {
+  "id": "meir-vered-shachar",
+  "rav": "vered",
+  "name": "'שחר אהללך' - עיון בברכות השחר - הרב אייל ורד",
+  "feed": "https://www.spreaker.com/show/5927746/episodes/feed"
  }
 ]
