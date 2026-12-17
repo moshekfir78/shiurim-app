@@ -231,11 +231,12 @@ function segsFromHtml(html) {
   d.querySelectorAll('p,li,blockquote,div,h2,h3').forEach(el => {
     if (el.tagName === 'DIV' && el.querySelector('p,li,blockquote,div,h2,h3')) return;
     let t = (el.textContent || '').replace(/\s+/g, ' ').trim(); if (!t) return;
-    let sec = 0; const m = t.match(TSRE);
+    const heading = el.tagName === 'H2' || el.tagName === 'H3';
+    let sec = 0; const m = heading ? null : t.match(TSRE);
     if (m) { sec = parseTs(m[1]); t = t.slice(m[0].length).trim() }
     if (!t) return;
     if (el.tagName === 'BLOCKQUOTE' && !/^\s*>/.test(t)) t = '> ' + t;
-    out.push({ s: sec, t });
+    out.push({ s: sec, t, heading });
   });
   if (!out.length) { const t = (d.textContent || '').trim(); if (t) out.push({ s: 0, t }) }
   return out;
@@ -246,9 +247,15 @@ function trLines(c) {
   for (const g of trSegs(c)) {
     let t = String(g.t || '').trim();
     if (!t || TR_META.test(t)) continue;
+    const heading = !!g.heading || /^#{2,3}\s+/.test(t);
+    if (heading) {
+      t = t.replace(/^#{2,3}\s+/, '').trim();
+      if (t) out.push({ s: g.s, heading: true, quote: false, text: t });
+      continue;
+    }
     const quote = /^\s*>/.test(t);
     t = t.replace(/^\s*>\s*/, '').trim();
-    if (t) out.push({ s: g.s, quote, text: t });
+    if (t) out.push({ s: g.s, heading: false, quote, text: t });
   }
   return out;
 }
@@ -263,7 +270,7 @@ const plain = (s, c) => {
     const lines = trLines(c);
     if (lines.length) {
       parts.push('', o.shiur ? '' : 'תמלול:');
-      lines.forEach(x => parts.push(mdPlain(o.shiur ? x.text : (fmt(x.s) + '  ' + x.text))));
+      lines.forEach(x => parts.push(x.heading ? '\n' + mdPlain(x.text) : mdPlain(o.shiur ? x.text : (fmt(x.s) + '  ' + x.text))));
     }
   }
   return parts.filter((x, i, a) => x !== '' || a[i - 1] !== '').join('\n');
@@ -312,6 +319,7 @@ async function exportDocx(s, c) {
   if (lines.length) {
     if (!o.shiur || sum.length || n.length) kids.push(H2(o.shiur ? 'השיעור' : 'תמלול'));
     lines.forEach(x => {
+      if (x.heading) return kids.push(H2(mdPlain(x.text)));
       if (x.quote) return kids.push(P(x.text, { quote: true, italics: true, color: '333333', size: 24, after: 200 }));
       if (o.shiur) return kids.push(P(x.text, { after: 200 }));
       kids.push(new Paragraph({ bidirectional: true, alignment: AlignmentType.BOTH, spacing: { after: 140, line: 340 },
@@ -346,7 +354,7 @@ function printPdf(s, c) {
   const sumHtml = sum.length ? '<h2>סיכום</h2>' + sum.map(t => `<p>${md(t)}</p>`).join('') : '';
   const notesHtml = n.length ? '<h2>הערות</h2>' + n.map(x => `<p>${x.t != null ? `<span class="t">${fmt(x.t)}</span>` : ''}${esc(x.text)}</p>`).join('') : '';
   const trHead = lines.length && (!o.shiur || sum.length || n.length) ? `<h2>${o.shiur ? 'השיעור' : 'תמלול'}</h2>` : '';
-  const trHtml = lines.map(x => x.quote ? `<blockquote>${md(x.text)}</blockquote>` : `<p>${o.shiur ? '' : `<span class="t">${fmt(x.s)}</span>`}${md(x.text)}</p>`).join('');
+  const trHtml = lines.map(x => x.heading ? `<h2>${md(x.text)}</h2>` : x.quote ? `<blockquote>${md(x.text)}</blockquote>` : `<p>${o.shiur ? '' : `<span class="t">${fmt(x.s)}</span>`}${md(x.text)}</p>`).join('');
   w.document.write(`<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>${esc(s.title)}</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Frank+Ruhl+Libre:wght@400;700&display=swap">
 <style>
@@ -387,5 +395,5 @@ async function notesView(app) {
       for (const r of d.study) await tx('readwrite', st => st.put(r)); Object.entries(d.local || {}).forEach(([k, v]) => localStorage.setItem(k, v));
       d.study.forEach(r => INDEX[r.uid] = textOf(r)); alert('השחזור הושלם'); notesView(app) } catch (err) { alert('שחזור נכשל: ' + err.message) } };
 }
-Object.assign(Study, { mount, notesView, sources, timed, parseSubs, mine: uid => !!MINE[uid], has: (uid, words) => { const t = INDEX[uid]; return !!t && words.every(w => t.includes(w)) }, _db: { allRecs, putRec, getRec } });
+Object.assign(Study, { mount, notesView, sources, timed, parseSubs, mine: uid => !!MINE[uid], has: (uid, words) => { const t = INDEX[uid]; return !!t && words.every(w => t.includes(w)) }, _db: { allRecs, putRec, getRec, saveTrEdit: async (uid, html) => { const rec = await getRec(uid); rec.trVersions = rec.trVersions || []; const next = clean(html); if (rec.trEdit && rec.trEdit !== next && (!rec.trVersions[0] || rec.trVersions[0].html !== rec.trEdit)) rec.trVersions.unshift({ html: rec.trEdit, at: rec.updated || Date.now() }); rec.trEdit = next; if (!rec.trVersions[0] || rec.trVersions[0].html !== next) rec.trVersions.unshift({ html: next, at: Date.now() }); rec.trVersions.length = Math.min(rec.trVersions.length, 10); await putRec(rec); if (cur && cur.uid === uid) cur = rec; return rec; } } });
 })();

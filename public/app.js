@@ -576,7 +576,7 @@ async function renderTr(s) {
     const rec = window.Study && Study._db ? await Study._db.getRec(s.uid).catch(() => null) : null;
     const hasEdit = !!(rec && rec.trEdit);
     const pubUnder = !!(c.personal && c.publicTranscript && c.publicTranscript.length);
-    const acts = [];
+    const acts = ['<button class="btn" id="trOrganize">✨ ערוך לשיעור מסודר</button>'];
     if (canTr(s)) acts.push('<button class="btn" id="trRedo">תמלל מחדש</button>');
     if (c.personal || hasEdit) acts.push('<button class="btn" id="trDel">מחק תמלול</button>');
     const upWait = !c.personal && c.trMode !== 'accurate' && s.audio.length && asked && asked.mode === 'accurate' && Date.now() - asked.at < 24 * 3600e3;
@@ -608,6 +608,11 @@ async function renderTr(s) {
       if (hasEdit) await clearTrEdit(s.uid);
       personalTr(s);
     });
+    $('#trOrganize') && ($('#trOrganize').onclick = async () => {
+      if (!(window.PTR && PTR.hasKey())) { alert('כדי לערוך תמלול לשיעור מסודר יש להזין מפתח Gemini חינמי בהערות שלי (נשמר רק במכשיר הזה). התוצאה תישמר אצלך וב-Google Drive שלך.'); return }
+      if (hasEdit && !confirm('כבר יש לך עריכה מקומית לתמלול הזה. להחליף אותה בעריכה חדשה לשיעור מסודר? התמלול המקורי יישמר.')) return;
+      organizeTr(s, c);
+    });
     return;
   }
   if (!canTr(s)) { box.innerHTML = `<p class="muted">תמלול לא זמין: השיעור זמין רק בספוטיפיי ואין גישה ציבורית לקובץ השמע.</p>`; return }
@@ -635,6 +640,28 @@ async function personalTr(s) {
       $('#trGh') && ($('#trGh').onclick = () => reqTr(s, 'fast')); $('#trRetry') && ($('#trRetry').onclick = () => personalTr(s)) } }
 }
 window.personalTr = personalTr;
+async function organizeTr(s, c) {
+  touch(s.uid); const t0 = Date.now();
+  const step = m => { PTRJOB[s.uid] = m + ` (${Math.round((Date.now() - t0) / 1000)} שנ׳)`; const el = $('#ptrSt'); if (el) el.textContent = '⏳ ' + PTRJOB[s.uid]; else if ($('#trbox')) renderTr(s) };
+  const tick = setInterval(() => { const el = $('#ptrSt'); if (el && PTRJOB[s.uid]) el.textContent = '⏳ ' + PTRJOB[s.uid].replace(/\(\d+ שנ׳\)$/, `(${Math.round((Date.now() - t0) / 1000)} שנ׳)`) }, 1000);
+  step('עורך לשיעור מסודר…');
+  try {
+    const res = await PTR.editTranscript(s, c.transcript, step);
+    if (window.Study && Study._db && Study._db.saveTrEdit) await Study._db.saveTrEdit(s.uid, res.html);
+    delete PTRJOB[s.uid]; clearInterval(tick);
+    console.log('organized transcript', res.model, res.chunks + ' chunks', res.seconds + 's');
+    await refreshTrView(s);
+  } catch (e) {
+    delete PTRJOB[s.uid]; clearInterval(tick);
+    const box = $('#trbox');
+    if (box) {
+      box.innerHTML = `<p class="trst">⚠ ${esc(e.message)}</p><p class="prow"><button class="btn" id="trOrgRetry">נסה שוב</button><button class="btn" id="trOrgBack">חזור לתמלול</button></p>`;
+      $('#trOrgRetry') && ($('#trOrgRetry').onclick = () => organizeTr(s, c));
+      $('#trOrgBack') && ($('#trOrgBack').onclick = () => refreshTrView(s));
+    }
+  }
+}
+window.organizeTr = organizeTr;
 async function reqTr(s, mode) {
   touch(s.uid); document.querySelectorAll('#trbox button').forEach(b => b.disabled = true);
   try { await fetch('https://ntfy.sh/sh-tr-eda8b9c188a97097a43564f400f7a2d2', { method: 'POST', body: s.uid + '|' + mode }) } catch (e) { document.querySelectorAll('#trbox button').forEach(b => b.disabled = false); alert('שליחת הבקשה נכשלה, נסו שוב'); return }

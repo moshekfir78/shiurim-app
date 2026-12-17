@@ -204,12 +204,158 @@ async function transcribe(s, onStep) {
   const rec = { uid: s.uid, segments: segs, sources: src, stories: st, model: used, at: Date.now(), seconds: Math.round((Date.now() - t0) / 1000) };
   await put2(rec); return rec;
 }
+// ---------- AI transcript editing -> organized shiur (uses user's free Gemini key) ----------
+const EDIT_CHUNK = 10000, EDIT_MAX = 12000;
+const escH = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const EDIT_META = /^(?:להלן|הנה)\s+(?:השיעור|התמלול|הטקסט|הקטע)\s+(?:הערוך|המסודר|לאחר\s+עריכה)[^:\n]*:?\s*$/;
+
+function chunkTranscript(segments) {
+  const paras = (segments || []).map(g => String((g && g.t) || '').replace(TS, '').trim()).filter(Boolean);
+  const full = paras.join('\n\n');
+  if (!full) return [];
+  if (full.length <= EDIT_MAX) return [full];
+  const chunks = [];
+  let buf = '';
+  const flush = () => { if (buf.trim()) { chunks.push(buf.trim()); buf = ''; } };
+  for (const para of paras) {
+    if (para.length > EDIT_MAX) {
+      flush();
+      const sents = para.split(/(?<=[.?!…])\s+/);
+      for (const sent of sents) {
+        if (buf && buf.length + sent.length + 1 > EDIT_CHUNK) flush();
+        buf = buf ? buf + ' ' + sent : sent;
+      }
+      flush();
+      continue;
+    }
+    if (buf && buf.length + para.length + 2 > EDIT_CHUNK) flush();
+    buf = buf ? buf + '\n\n' + para : para;
+  }
+  flush();
+  if (chunks.length > 1 && chunks[chunks.length - 1].length < 1500 &&
+      chunks[chunks.length - 2].length + chunks[chunks.length - 1].length + 2 <= EDIT_MAX) {
+    const tail = chunks.pop();
+    chunks[chunks.length - 1] += '\n\n' + tail;
+  }
+  return chunks;
+}
+
+function buildEditPrompt(title, chunk, idx, total) {
+  const partNote = total > 1
+    ? `\nזהו חלק ${idx + 1} מתוך ${total} של השיעור — החזר רק את הטקסט הערוך של חלק זה, בלי כותרת ראשית ובלי משפטי פתיחה או סיום מלאכותיים.`
+    : '';
+  return `אתה עורך לשוני של שיעורי תורה בעברית.
+המשימה שלך: לערוך את התמלול הבא כך שייצא כמו שיעור כתוב מסודר, קריא וטבעי — בלי לסכם ובלי להשמיט תוכן.
+
+כללים מחייבים:
+1. שמור על כל תוכן השיעור במלואו: אין לסכם, אין לקצר, ואין להשמיט אף רעיון, הסבר, שאלה, תשובה, סיפור, דוגמה או מקור תורני.
+2. שמור על רוב המילים של הרב ועל סגנון הדיבור והקול האישי שלו. אל תשכתב לשפה אחרת — רק סדר ועדן מעט את התחביר המדובר לעברית כתובה נקייה.
+3. מחק מילות מילוי ודיבור לא קשורות ("אה", "אממ", "אהה", "כאילו" כמילת מילוי וכדומה), גמגומים, התחלות משפט שנקטעו, ומילים או ביטויים שהמרצה חזר עליהם בטעות (שמור חזרות מכוונות של הדגשה או פסוקים).
+4. הוסף פיסוק תקני וסדר לפסקאות ברורות ונעימות לקריאה.
+5. רק כשיש מעבר נושא מובהק, הוסף כותרת משנה קצרה בשורה נפרדת בפורמט: ## כותרת קצרה
+6. אם יש ציטוט ארוך של פסוק או מאמר חז"ל בשורה נפרדת, אפשר לסמן אותו ב־> בתחילת השורה.
+7. החזר אך ורק את הטקסט הערוך באותיות עבריות בלבד (ללא אותיות ערביות). בלי הקדמה, בלי סיום, בלי הערות עריכה (אל תכתוב "להלן השיעור הערוך" וכדומה) ובלי חותמות זמן.${partNote}
+
+שם השיעור: ${title || ''}
+
+התמלול לעריכה:
+${chunk}`;
+}
+
+function editQuality(out, inChunk) {
+  const he = (out.match(/[א-ת]/g) || []).length, inHe = (inChunk.match(/[א-ת]/g) || []).length, bad = [];
+  if (!he) return ['empty'];
+  if (AR.test(out)) bad.push('arabic');
+  const paras = out.split(/\n+/).map(p => p.trim()).filter(Boolean);
+  if ((out.match(/[.,?!:;]/g) || []).length * 1000 < he * 4 || Math.max(...paras.map(p => p.length)) > 4000) bad.push('unformatted');
+  const long = paras.filter(p => p.length > 25);
+  if (long.length && long.length - new Set(long).size >= Math.max(3, Math.floor(long.length / 10))) bad.push('loop');
+  if (inHe >= 300 && he < inHe * 0.5) bad.push('short');
+  if (inHe >= 300 && he > inHe * 1.45) bad.push('bloated');
+  return bad;
+}
+
+async function generateEditChunk(title, chunk, idx, total, onModel) {
+  const txt = buildEditPrompt(title, chunk, idx, total), errs = [], cands = [];
+  const uniqModels = [...new Set((await models()).map(([m]) => m))];
+  for (const m of uniqModels) {
+    if (cands.length >= 3) break;
+    onModel && onModel(m);
+    const body = { contents: [{ parts: [{ text: txt }] }], generationConfig: { temperature: 0.1, maxOutputTokens: 65536 } };
+    let t = '';
+    try {
+      const j = await (await req(`${API}/v1beta/models/${m}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+      const out = ((j.candidates || [])[0] || {}).content;
+      t = out ? out.parts.filter(p => !p.thought).map(p => p.text || '').join('') : '';
+    } catch (e) {
+      if (e.status === 400 && /API key/i.test(e.message)) throw new Error('מפתח Gemini לא תקין');
+      if (e.status === 403) throw new Error('המפתח חסום לשימוש הזה (403)');
+      errs.push(m + ':' + (e.status || 'net')); continue;
+    }
+    const bad = t.trim() ? editQuality(t, chunk) : ['empty'];
+    if (bad[0] === 'empty') { errs.push(m + ':empty'); continue }
+    if (!bad.length) return { text: t, model: m };
+    errs.push(m + ':' + bad.join('/')); cands.push({ bad, text: t, model: m });
+  }
+  if (cands.length) {
+    const W = { arabic: 1, bloated: 2, short: 4, unformatted: 4, loop: 5 };
+    const sc = c => c.bad.reduce((a, b) => a + (W[b] || 2), 0);
+    return cands.sort((a, b) => sc(a) - sc(b))[0];
+  }
+  if (errs.every(e => /:(429|503|500|404|net|empty)$/.test(e))) throw new Busy('כל המודלים החינמיים של Gemini עמוסים או שהמכסה היומית נגמרה. נסו שוב מאוחר יותר.');
+  throw new Error('Gemini: ' + errs.join(', '));
+}
+
+function editMdToHtml(text) {
+  const out = [];
+  const lines = String(text || '').replace(/\r/g, '').split(/\n+/);
+  for (let i = 0; i < lines.length; i++) {
+    let ln = lines[i].trim();
+    if (!ln || /^[-*_]{3,}$/.test(ln)) continue;
+    if (i === 0 && EDIT_META.test(ln)) continue;
+    ln = ln.replace(TS, '').trim();
+    if (!ln) continue;
+    const hm = ln.match(/^#{1,3}\s+(.+)$/);
+    if (hm) {
+      const h = trClean.text(hm[1].replace(/\*\*/g, '').trim());
+      if (h) out.push(`<h2>${escH(h)}</h2>`);
+      continue;
+    }
+    if (/^>\s*/.test(ln)) {
+      const q = trClean.text(ln.replace(/^>\s*/, '').trim());
+      if (q) out.push(`<blockquote>${escH(q).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')}</blockquote>`);
+      continue;
+    }
+    const cleanLine = trClean.text(ln);
+    if (cleanLine) out.push(`<p>${escH(cleanLine).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')}</p>`);
+  }
+  return out.join('');
+}
+
+async function editTranscript(s, segments, onStep) {
+  if (!key()) throw new Error('אין מפתח Gemini אישי');
+  const chunks = chunkTranscript(segments);
+  if (!chunks.length) throw new Error('אין טקסט תמלול לעריכה');
+  const t0 = Date.now(), htmlParts = []; let used = '';
+  for (let i = 0; i < chunks.length; i++) {
+    const prefix = chunks.length > 1 ? `עורך לשיעור מסודר… חלק ${i + 1} מתוך ${chunks.length}` : 'עורך לשיעור מסודר…';
+    onStep && onStep(prefix);
+    const res = await generateEditChunk(s.title, chunks[i], i, chunks.length, m => onStep && onStep(`${prefix} (${m})`));
+    used = res.model;
+    const h = editMdToHtml(res.text);
+    if (h) htmlParts.push(h);
+  }
+  const html = htmlParts.join('');
+  if (!html) throw new Error('Gemini החזיר תשובה ריקה');
+  return { html, model: used, chunks: chunks.length, seconds: Math.round((Date.now() - t0) / 1000) };
+}
+
 // ---------- settings UI (on the "הערות" page, next to Drive sync) ----------
 function keyBox() {
   const el = document.createElement('div'); el.className = 'card syncbox'; el.id = 'gemKeyBox';
   const fill = () => { const k = key();
     el.innerHTML = `<b>מפתח Gemini אישי</b>
-      <div class="muted">עם מפתח אישי, "⚡ תמלול מהיר" מתמלל ישירות מהמכשיר שלך, והתמלול נשמר אצלך וב־Google Drive שלך.</div>
+      <div class="muted">עם מפתח אישי, "⚡ תמלול מהיר" ו־"✨ ערוך לשיעור מסודר" עובדים ישירות מהמכשיר שלך, והתוצאה נשמרת אצלך וב־Google Drive שלך.</div>
       <div class="muted">1. היכנסו ל־<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> ולחצו Create API key.<br>2. העתיקו את המפתח והדביקו כאן. הוא נשמר רק במכשיר הזה ונשלח רק ל־Google.</div>
       <div class="row">${k ? `<span class="muted">✓ מפתח שמור (…${k.slice(-4).replace(/./g, '•')})</span><button class="btn" id="gkClear">מחק מפתח</button>`
         : `<input id="gkIn" type="password" autocomplete="off" placeholder="הדביקו מפתח Gemini" style="flex:1;min-width:180px;padding:8px 12px;border:1px solid var(--line);border-radius:999px;font:inherit"><button class="btn on" id="gkSave">שמור</button>`}</div>`;
@@ -230,5 +376,5 @@ async function del(uid) {
   await put({ uid, segments: [], sources: [], stories: [], deleted: true, at: Date.now() }, false);
   delete PHAS[uid];
 }
-window.PTR = { clean: trClean, get, all, put: put2, del, content, transcribe, hasKey: () => !!key(), Busy, Cors, LABEL, _wrap: wrap, _has: uid => !!PHAS[uid] };
+window.PTR = { clean: trClean, get, all, put: put2, del, content, transcribe, editTranscript, hasKey: () => !!key(), Busy, Cors, LABEL, _wrap: wrap, _has: uid => !!PHAS[uid] };
 })();
