@@ -662,9 +662,16 @@ async function organizeTr(s, c) {
   }
 }
 window.organizeTr = organizeTr;
+// ntfy.sh started rejecting requests that come from a web browser (403 "blocked"), so the app sends requests to
+// public ntfy mirrors that still accept browser requests; the workers read the topic from all of these servers.
+const NTFY_SERVERS = ['https://ntfy.envs.net', 'https://ntfy.adminforge.de', 'https://ntfy.mzte.de'];
+async function ntfySend(topic, body) {
+  const rs = await Promise.allSettled(NTFY_SERVERS.map(async h => { const r = await fetch(h + '/' + topic, { method: 'POST', body, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error('ntfy ' + r.status) }));
+  if (!rs.some(x => x.status === 'fulfilled')) throw new Error('request not delivered');
+}
 async function reqTr(s, mode) {
   touch(s.uid); document.querySelectorAll('#trbox button').forEach(b => b.disabled = true);
-  try { await fetch('https://ntfy.sh/sh-tr-eda8b9c188a97097a43564f400f7a2d2', { method: 'POST', body: s.uid + '|' + mode }) } catch (e) { document.querySelectorAll('#trbox button').forEach(b => b.disabled = false); alert('שליחת הבקשה נכשלה, נסו שוב'); return }
+  try { await ntfySend('sh-tr-eda8b9c188a97097a43564f400f7a2d2', s.uid + '|' + mode) } catch (e) { document.querySelectorAll('#trbox button').forEach(b => b.disabled = false); alert('שליחת הבקשה נכשלה, נסו שוב'); return }
   const r = LS.get('trReq', {}); r[s.uid] = { at: Date.now(), mode }; LS.set('trReq', r); TRST = null; renderTr(s);
 }
 let TRSEARCH = null;
@@ -806,7 +813,7 @@ async function pdfView(bd, s, tries = 0) {
   const b = await pdfBytes(s);
   if (!document.body.contains(bd)) return;
   if (!b) {
-    if (!tries) { const k = 'pdfReq', r = LS.get(k, {}); if (!r[s.uid] || Date.now() - r[s.uid] > 3600e3) { try { await fetch('https://ntfy.sh/' + PDF_TOPIC, { method: 'POST', body: s.uid }); r[s.uid] = Date.now(); LS.set(k, r) } catch (e) { } } }
+    if (!tries) { const k = 'pdfReq', r = LS.get(k, {}); if (!r[s.uid] || Date.now() - r[s.uid] > 3600e3) { try { await ntfySend(PDF_TOPIC, s.uid); r[s.uid] = Date.now(); LS.set(k, r) } catch (e) { } } }
     bd.innerHTML = `<p class="muted">הקובץ מועתק עכשיו כדי שיוצג כאן באפליקציה — זה לוקח בדרך כלל כמה דקות. אפשר להשאיר את העמוד פתוח; הוא ייטען לבד.</p><p>${link}</p>`;
     if (tries < 40) setTimeout(() => document.body.contains(bd) && pdfView(bd, s, tries + 1), 30e3);
     return;

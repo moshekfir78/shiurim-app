@@ -24,11 +24,25 @@ async function get(url, as = 'text', ms = 40000) {
     return { ok: true, url: r.url, type: r.headers.get('content-type') || '', body: as === 'buf' ? Buffer.from(await r.arrayBuffer()) : await r.text() };
   } catch (e) { return { ok: false, status: String(e.message || e).slice(0, 80) } }
 }
+// ntfy.sh rejects browser requests since Dec 2026; the app posts to public mirrors instead. Read every server,
+// keeping a separate "since" cursor per server in the state file.
+const NTFY_HOSTS = ['ntfy.sh', 'ntfy.envs.net', 'ntfy.adminforge.de', 'ntfy.mzte.de'];
 async function pollNtfy(st) {
-  const r = await get(`https://ntfy.sh/${TOPIC}/json?poll=1&since=${encodeURIComponent(st.since || '24h')}`);
-  if (!r.ok) { console.log('ntfy error', r.status); return [] }
-  const msgs = r.body.split('\n').filter(Boolean).map(l => { try { return JSON.parse(l) } catch (e) { return null } }).filter(m => m && m.event === 'message');
-  return msgs;
+  const sh = st.since_hosts = st.since_hosts || {}, all = [], ok = {};
+  for (const host of NTFY_HOSTS) {
+    const since = host === 'ntfy.sh' ? (st.since || '24h') : (sh[host] || '12h');
+    const r = await get(`https://${host}/${TOPIC}/json?poll=1&since=${encodeURIComponent(since)}`);
+    if (!r.ok) { console.log('ntfy error', host, r.status); continue }
+    const msgs = r.body.split('\n').filter(Boolean).map(l => { try { return JSON.parse(l) } catch (e) { return null } }).filter(m => m && m.event === 'message');
+    ok[host] = msgs.length ? msgs[msgs.length - 1].id : null;
+    all.push(...msgs);
+  }
+  all.ok = ok;
+  return all;
+}
+function advanceNtfy(st, msgs) {
+  const sh = st.since_hosts = st.since_hosts || {};
+  for (const [host, last] of Object.entries(msgs.ok || {})) { if (!last) continue; if (host === 'ntfy.sh') st.since = last; else sh[host] = last }
 }
 (async () => {
   const st = load(STATE, { since: '24h', queue: {} });
@@ -36,7 +50,7 @@ async function pollNtfy(st) {
   const fresh = msgs.map(m => (m.message || '').trim().slice(0, 200)).filter(Boolean);
   const pend = new Set([...Object.keys(st.queue), ...fresh, ...(args.includes('--uid') ? args.slice(args.indexOf('--uid') + 1).filter(a => !a.startsWith('--')) : [])]);
   if (PEEK) { console.log(`pending=${pend.size}`); if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `pending=${pend.size}\n`); return }
-  if (msgs.length) st.since = msgs[msgs.length - 1].id;
+  advanceNtfy(st, msgs);
   for (const u of pend) st.queue[u] = st.queue[u] || Date.now();
   fs.writeFileSync(STATE, JSON.stringify(st));
   if (!pend.size) { console.log('no requests'); return }

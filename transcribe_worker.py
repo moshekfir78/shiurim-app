@@ -421,11 +421,19 @@ def poll_ntfy():
     import requests
     st = load(NTFY_STATE, {"since": "6h", "jobs": []}); st.setdefault("retry", {})
     msgs = []
-    try:
-        r = requests.get(f"https://ntfy.sh/{NTFY_TOPIC}/json", params={"poll": "1", "since": st["since"]}, timeout=30)
-        msgs = [m for m in (json.loads(l) for l in r.text.splitlines() if l.strip()) if m.get("event") == "message"]
-    except Exception as e: log("ntfy error", e)
-    if msgs: st["since"] = msgs[-1]["id"]
+    # ntfy.sh rejects browser requests since Dec 2026; the app posts to public mirrors instead. Read every server.
+    sh = st.setdefault("since_hosts", {})
+    for host in ["ntfy.sh", "ntfy.envs.net", "ntfy.adminforge.de", "ntfy.mzte.de"]:
+        since = st["since"] if host == "ntfy.sh" else sh.get(host, "12h")
+        try:
+            r = requests.get(f"https://{host}/{NTFY_TOPIC}/json", params={"poll": "1", "since": since}, timeout=30)
+            if r.status_code != 200: raise Exception(f"HTTP {r.status_code}")
+            got = [m for m in (json.loads(l) for l in r.text.splitlines() if l.strip()) if m.get("event") == "message"]
+        except Exception as e: log("ntfy error", host, e); continue
+        if got:
+            if host == "ntfy.sh": st["since"] = got[-1]["id"]
+            else: sh[host] = got[-1]["id"]
+        msgs += got
     for m in msgs:                                    # new requests join the queue
         msg = (m.get("message") or "").strip()[:200]; uid, _, md = msg.partition("|"); md = md if md in MODES else "fast"
         if WORKER_MODE and md != WORKER_MODE: continue            # the other workflow handles it

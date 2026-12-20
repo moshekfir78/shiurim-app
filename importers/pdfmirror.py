@@ -12,14 +12,35 @@ import sys, os, json, subprocess, time, urllib.request
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 TOPIC = open(os.path.join(ROOT, "data", "ntfy_pdf_topic.txt")).read().strip()
 STATE = os.path.join(ROOT, "data", "pdfreq_state.json")
+HOST = "ntfy.sh"
 WT = "/tmp/pdfbranch"; MAXB = 25 << 20; UA = "Mozilla/5.0 (ShiurimAggregator personal study app)"
 
 def sh(*a, **k): return subprocess.run(a, check=k.pop("check", True), capture_output=True, text=True, **k)
 def ntfy(since):
     try:
-        r = urllib.request.urlopen(urllib.request.Request(f"https://ntfy.sh/{TOPIC}/json?poll=1&since={since}", headers={"User-Agent": UA}), timeout=30).read().decode()
+        r = urllib.request.urlopen(urllib.request.Request(f"https://{HOST}/{TOPIC}/json?poll=1&since={since}", headers={"User-Agent": UA}), timeout=30).read().decode()
         return [json.loads(l) for l in r.splitlines() if l.strip()]
-    except Exception as e: print("ntfy error", e); return []
+    except Exception as e: print("ntfy error", HOST, e); return None
+
+# ntfy.sh rejects browser requests since Dec 2026; the app posts to public mirrors instead. Read every server,
+# keeping a separate "since" cursor per server in the state file.
+HOSTS = ["ntfy.sh", "ntfy.envs.net", "ntfy.adminforge.de", "ntfy.mzte.de"]
+def ntfy_all(st):
+    sh = st.setdefault("since_hosts", {}); out = []; ok = {}
+    for host in HOSTS:
+        globals()["HOST"] = host
+        got = ntfy(st["since"] if host == "ntfy.sh" else sh.get(host, "12h"))
+        if got is None: continue
+        got = [m for m in got if m.get("event") == "message"]
+        ok[host] = got[-1]["id"] if got else None
+        out += got
+    return out, ok
+def ntfy_advance(st, ok):
+    sh = st.setdefault("since_hosts", {})
+    for host, last in ok.items():
+        if not last: continue
+        if host == "ntfy.sh": st["since"] = last
+        else: sh[host] = last
 
 def worktree():
     if os.path.isdir(WT): return
@@ -58,20 +79,20 @@ if __name__ == "__main__":
     mode = (sys.argv[1:] or ["--all"])[0]
     st = json.load(open(STATE)) if os.path.exists(STATE) else {"since": "12h"}
     if mode == "--peek":
-        msgs = ntfy(st["since"]); print(f"pending={len(msgs)}")
+        msgs = ntfy_all(st)[0]; print(f"pending={len(msgs)}")
         if os.environ.get("GITHUB_OUTPUT"): open(os.environ["GITHUB_OUTPUT"], "a").write(f"pending={len(msgs)}\n")
         sys.exit(0)
     idx = json.load(open(os.path.join(ROOT, "public", "data", "index.json"), encoding="utf-8"))
     docs = {s["c"]: s["doc"] for s in idx["shiurim"] if s.get("txt") and s.get("doc")}
     byuid = {s["uid"]: s["c"] for s in idx["shiurim"]}
     if mode == "--requests":
-        msgs = ntfy(st["since"])
+        msgs, ok = ntfy_all(st)
         want = []
         for m in msgs:
             c = byuid.get((m.get("message") or "").strip())
             if c in docs and (c, docs[c]) not in want: want.append((c, docs[c]))
         run(want, 600)
-        if msgs: st["since"] = msgs[-1]["id"]
+        ntfy_advance(st, ok)
         json.dump(st, open(STATE, "w"))
     else:
         # nightly: only the small files (most are ~100KB) so they open at once; big ones (scanned books, up to 25MB)

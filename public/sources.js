@@ -593,10 +593,17 @@
     return out;
   }
   const SRC_TOPIC = 'sh-src-f471b7b31fad14ea622ece55228c9561';
+  // ntfy.sh started rejecting requests that come from a web browser (403 "blocked"), so the app sends requests to
+  // public ntfy mirrors that still accept browser requests; the workers read the topic from all of these servers.
+  const NTFY_SERVERS = ['https://ntfy.envs.net', 'https://ntfy.adminforge.de', 'https://ntfy.mzte.de'];
+  async function ntfySend(topic, body) {
+    const rs = await Promise.allSettled(NTFY_SERVERS.map(async h => { const r = await fetch(h + '/' + topic, { method: 'POST', body, signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error('ntfy ' + r.status) }));
+    if (!rs.some(x => x.status === 'fulfilled')) throw new Error('request not delivered');
+  }
   async function requestSearch(uid) {
     const k = 'srcReq', r = (() => { try { return JSON.parse(localStorage.getItem(k) || '{}') } catch (e) { return {} } })();
     if (r[uid] && Date.now() - r[uid] < 6 * 3600e3) return r[uid];
-    try { await fetch('https://ntfy.sh/' + SRC_TOPIC, { method: 'POST', body: uid }) } catch (e) { return 0 }
+    try { await ntfySend(SRC_TOPIC, uid) } catch (e) { return 0 }
     r[uid] = Date.now(); for (const [u, t] of Object.entries(r)) if (Date.now() - t > 7 * 864e5) delete r[u];
     try { localStorage.setItem(k, JSON.stringify(r)) } catch (e) { } return r[uid];
   }
