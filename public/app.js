@@ -1,6 +1,6 @@
 'use strict';
 const $ = s => document.querySelector(s), app = $('#app');
-let DB = null, byUid = {};
+let DB = null, byUid = {}, seriesById = {}, seriesByUid = {}, seriesByRav = {};
 const LS = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } },
   set(k, v) { localStorage.setItem(k, JSON.stringify(v)) }
@@ -332,7 +332,130 @@ function holCards() {
 }
 function shortcutCards() { const p = parCard(), h = holCards(); return h ? `<div class="scards">${p}${h}</div>` : p }
 
+// ---------- series helpers ----------
+function indexSeries() {
+  seriesById = {}; seriesByUid = {}; seriesByRav = {};
+  (DB.series || []).forEach(ser => {
+    ser.items = (ser.items || []).filter(u => byUid[u]);
+    if (ser.items.length < 2) return;
+    seriesById[ser.id] = ser;
+    (seriesByRav[ser.rav] = seriesByRav[ser.rav] || []).push(ser);
+    ser.items.forEach((u, i) => { if (!seriesByUid[u]) seriesByUid[u] = { ser, i } });
+  });
+}
+function serProgress(ser) {
+  const pos = positions();
+  let heard = 0, lastIdx = -1, lastAt = 0;
+  ser.items.forEach((u, i) => {
+    const p = pos[u];
+    if (p && p.t > 15) {
+      heard++;
+      if ((p.at || 0) > lastAt) { lastAt = p.at || 0; lastIdx = i }
+    }
+  });
+  return { heard, lastIdx };
+}
+function seriesCard(ser, showRav) {
+  const { heard } = serProgress(ser);
+  const pct = heard ? Math.round(heard / ser.items.length * 100) : 0;
+  return `<a class="ser-card" href="#/series/${encodeURIComponent(ser.id)}">
+    <div class="ser-top"><span class="ser-lbl">סדרה</span><span class="ser-cnt">${ser.items.length} שיעורים</span></div>
+    <div class="ser-t">${esc(ser.title)}</div>
+    ${showRav ? `<div class="ser-rav">${av(ser.rav)}<span>${esc(ravName(ser.rav))}</span></div>` : ''}
+    ${heard ? `<div class="ser-pr"><span>${heard} מתוך ${ser.items.length} נשמעו</span><div class="prog"><i style="width:${pct}%"></i></div></div>` : ''}
+  </a>`;
+}
+function featuredSeries(limit = 6) {
+  const all = (DB.series || []).filter(s => seriesById[s.id]);
+  const out = [], usedRav = new Set();
+  for (const s of all) {
+    if (out.length >= limit) break;
+    if (s.num && !usedRav.has(s.rav)) { out.push(s); usedRav.add(s.rav) }
+  }
+  for (const s of all) {
+    if (out.length >= limit) break;
+    if (!out.includes(s)) out.push(s);
+  }
+  return out;
+}
+function seriesEpisodeItem(s, idx) {
+  const p = positions()[s.uid];
+  const pct = p && p.d ? Math.min(100, p.t / p.d * 100) : 0;
+  const done = p && p.d && p.t >= p.d - 20;
+  return `<a class="item ep-item${done ? ' ep-done' : ''}" href="#/s/${encodeURIComponent(s.uid)}">
+    <div class="ep-num" aria-label="שיעור ${idx + 1}">${done ? '✓' : idx + 1}</div>
+    <div class="body"><div class="title">${esc(s.title)}</div>
+      <div class="meta">${s.date ? esc(fmtDate(s.date)) : ''}${s.duration ? (s.date ? ' · ' : '') + fmtTime(s.duration) : ''}</div>${badges(s)}
+      ${pct ? `<div class="prog"><i style="width:${pct}%"></i></div>` : ''}</div></a>`;
+}
+function shiurSeriesBox(uid) {
+  const ref = seriesByUid[uid];
+  if (!ref) return '';
+  const { ser, i } = ref, n = ser.items.length;
+  const prev = i > 0 ? byUid[ser.items[i - 1]] : null;
+  const next = i < n - 1 ? byUid[ser.items[i + 1]] : null;
+  return `<section class="ser-box" aria-label="סדרת שיעורים">
+    <div class="ser-box-head">
+      <div><span class="ser-lbl">חלק מסדרה</span> <a class="ser-box-title" href="#/series/${encodeURIComponent(ser.id)}">${esc(ser.title)}</a></div>
+      <span class="ser-pos">שיעור ${i + 1} מתוך ${n}</span>
+    </div>
+    <div class="ser-nav">
+      ${prev ? `<a class="ser-nav-btn" href="#/s/${encodeURIComponent(prev.uid)}"><span class="ser-nav-dir">› השיעור הקודם</span><span class="ser-nav-t">${esc(prev.title)}</span></a>` : '<span class="ser-nav-empty"></span>'}
+      ${next ? `<a class="ser-nav-btn ser-nav-next" href="#/s/${encodeURIComponent(next.uid)}"><span class="ser-nav-dir">השיעור הבא ‹</span><span class="ser-nav-t">${esc(next.title)}</span></a>` : '<span class="ser-nav-empty"></span>'}
+    </div>
+    <div class="ser-box-foot"><a href="#/series/${encodeURIComponent(ser.id)}">כל ${n} השיעורים בסדרה ›</a></div>
+  </section>`;
+}
+let _serDeb;
+window._serF = v => {
+  clearTimeout(_serDeb);
+  _serDeb = setTimeout(() => {
+    setF('sq', v.trim());
+    const el = $('#serQ');
+    if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) }
+  }, 220);
+};
+function pagedSeries(arr, key, showRav, step = 36) {
+  const n = window['_ns_' + key] || step;
+  return `<div class="ser-grid">${arr.slice(0, n).map(s => seriesCard(s, showRav)).join('')}</div>` +
+    (arr.length > n ? `<button class="more" onclick="window['_ns_${key}']=${n + step};render()">הצג עוד (${arr.length - n})</button>` : '');
+}
 const views = {
+  series(id) {
+    if (id) {
+      const ser = seriesById[id];
+      if (!ser) return '<div class="empty">הסדרה לא נמצאה</div>';
+      const eps = ser.items.map(u => byUid[u]).filter(Boolean);
+      const { heard, lastIdx } = serProgress(ser);
+      const resumeIdx = lastIdx >= 0 ? lastIdx : 0;
+      const resumeShiur = eps[resumeIdx];
+      const hm = mOf();
+      const shown = eps.map((s, idx) => ({ s, idx })).filter(({ s }) => mOk(s, hm));
+      const serCrumbs = `<nav class="crumbs"><a href="#/">בית</a><span class="sep">›</span><a href="#/cat/rav:${encodeURIComponent(ser.rav)}">${esc(ravName(ser.rav))}</a><span class="sep">›</span><a href="#/series?r=${encodeURIComponent(ser.rav)}">סדרות</a></nav>`;
+      return serCrumbs +
+        `<div class="ser-hero">
+          <div class="ser-top"><span class="ser-lbl">סדרת שיעורים</span><span class="ser-cnt">${eps.length} שיעורים</span></div>
+          <h1 class="page">${esc(ser.title)}</h1>
+          <div class="ser-rav"><a href="#/cat/rav:${encodeURIComponent(ser.rav)}">${av(ser.rav)}<span>${esc(ravName(ser.rav))}</span></a>${heard ? ` · <span class="muted">${heard} מתוך ${eps.length} נשמעו</span>` : ''}</div>
+          ${resumeShiur ? `<div class="prow" style="margin-top:12px"><a class="btn pri" href="#/s/${encodeURIComponent(resumeShiur.uid)}">${lastIdx >= 0 ? `▶ המשך משיעור ${resumeIdx + 1}` : '▶ התחל מהשיעור הראשון'}</a></div>` : ''}
+        </div>` +
+        mseg(eps) +
+        `<h2 class="sec">שיעורי הסדרה (${shown.length})</h2>` +
+        (shown.length ? `<div class="list">${shown.map(({ s, idx }) => seriesEpisodeItem(s, idx)).join('')}</div>` : '<div class="empty">אין שיעורים מסוג זה בסדרה</div>');
+    }
+    const r = curRav();
+    const sq = (Q.get('sq') || '').trim();
+    let arr = r ? (seriesByRav[r] || []) : (DB.series || []).filter(s => seriesById[s.id]);
+    if (sq) {
+      const ws = sq.split(/\s+/);
+      arr = arr.filter(s => { const hay = s.title + ' ' + ravName(s.rav); return ws.every(w => hay.includes(w)) });
+    }
+    return ravChips() +
+      `<h1 class="page">סדרות שיעורים${r ? ' · ' + esc(ravName(r)) : ''}</h1>` +
+      `<div class="muted">${arr.length} סדרות · ${arr.reduce((a, s) => a + s.items.length, 0)} שיעורים</div>` +
+      `<div class="ser-filter"><input type="search" id="serQ" placeholder="סינון סדרות לפי שם…" value="${esc(sq)}" oninput="window._serF(this.value)"></div>` +
+      (arr.length ? pagedSeries(arr, 'all' + r + sq, !r, 36) : '<div class="empty">לא נמצאו סדרות תואמות</div>');
+  },
   chag(id) {
     const H = holById(id); if (!H) return '<div class="empty">החג לא נמצא</div>';
     const t0 = todayMs(), w = holWindow(H, t0), pool = holShiurim(H);
@@ -382,8 +505,15 @@ const views = {
     const rc = recents(), recent = Object.keys(rc).filter(u => byUid[u] && (!curRav() || byUid[u].rav === curRav())).sort((a, b) => rc[b] - rc[a]).slice(0, 10).map(u => byUid[u]);
     if (recent.length) h += `<h2 class="sec">לאחרונה</h2><div class="list">${recent.map(item).join('')}</div>`;
     else if (cont.length) h += `<h2 class="sec">המשך האזנה</h2><div class="list">${cont.map(item).join('')}</div>`;
-    if (r) h += `<h2 class="sec">נושאים <a href="#/cat/rav:${r}">הכול</a></h2>` + tiles(DB.categories['rav:' + r].children.slice(0, 12));
-    else h += `<h2 class="sec">רבנים</h2>` + tiles(DB.ravs.filter(x => x.count).map(x => 'rav:' + x.id)) + extrasSec();
+    if (r) {
+      const rs = seriesByRav[r] || [];
+      if (rs.length) h += `<h2 class="sec">סדרות (${rs.length}) <a href="#/series?r=${encodeURIComponent(r)}">כל הסדרות ›</a></h2><div class="ser-grid">${rs.slice(0, 6).map(s => seriesCard(s, false)).join('')}</div>`;
+      h += `<h2 class="sec">נושאים <a href="#/cat/rav:${r}">הכול</a></h2>` + tiles(DB.categories['rav:' + r].children.slice(0, 12));
+    } else {
+      h += `<h2 class="sec">רבנים</h2>` + tiles(DB.ravs.filter(x => x.count).map(x => 'rav:' + x.id)) + extrasSec();
+      const feat = featuredSeries(6);
+      if (feat.length) h += `<h2 class="sec">סדרות שיעורים <a href="#/series">לכל הסדרות (${Object.keys(seriesById).length}) ›</a></h2><div class="ser-grid">${feat.map(s => seriesCard(s, true)).join('')}</div>`;
+    }
     const all = byRav(DB.shiurim), hm = mOf();
     h += `<h2 class="sec">שיעורים אחרונים</h2>` + mseg(all) + pagedList(all.filter(s => mOk(s, hm)), 'home' + r + hm, 15);
     return h;
@@ -396,6 +526,10 @@ const views = {
     const c = DB.categories[id]; if (!c) return `<div class="empty">הנושא לא נמצא</div>`;
     const path = catPath(id);
     let h = crumbs(path.slice(0, -1)) + `<h1 class="page">${esc(c.title)}</h1><div class="muted">${c.count} ${isSk(id) ? 'סרטונים' : 'שיעורים'}</div>`;
+    if (c.rav && (seriesByRav[c.rav] || []).length) {
+      const rs = seriesByRav[c.rav];
+      h += `<h2 class="sec">סדרות (${rs.length}) <a href="#/series?r=${encodeURIComponent(c.rav)}">כל הסדרות ›</a></h2><div class="ser-grid">${rs.slice(0, 6).map(s => seriesCard(s, false)).join('')}</div>`;
+    }
     if (c.children.length) h += `<h2 class="sec">תתי־נושאים</h2>` + tiles(c.children);
     if (isSk(id)) return c.children.length ? h : h + `<h2 class="sec">סרטונים</h2>` + pagedList(DB.all.filter(s => s.cat === id), 'sk' + id, 100);
     let own = DB.all.filter(s => s.cat === id);
@@ -411,7 +545,9 @@ const views = {
     if (!TRSEARCH) { fetch('data/transcripts-search.json', { cache: 'no-cache' }).then(r => r.json()).then(j => { TRSEARCH = j; render() }).catch(() => TRSEARCH = {}); TRSEARCH = {} }
     const inTr = s => (s.tr && TRSEARCH[s.c] && words.every(w => TRSEARCH[s.c].includes(w))) || (window.Study && Study.has(s.uid, words));
     const res = DB.shiurim.filter(s => { if (inTr(s)) return true; const hay = s.title + ' ' + s.tags.join(' ') + ' ' + catPath(s.cat).map(c => c.title).join(' '); return words.every(w => hay.includes(w)) });
-    return ravChips() + `<h2 class="sec">תוצאות עבור "${esc(q)}"</h2>` + (res.length ? list(res, 'q' + q, false) : '<div class="empty">לא נמצאו שיעורים</div>');
+    const serMatches = (DB.series || []).filter(s => seriesById[s.id] && (!curRav() || s.rav === curRav()) && words.every(w => (s.title + ' ' + ravName(s.rav)).includes(w)));
+    const serSec = serMatches.length ? `<h2 class="sec">סדרות תואמות (${serMatches.length})</h2><div class="ser-grid">${serMatches.slice(0, 6).map(s => seriesCard(s, !curRav())).join('')}</div>` : '';
+    return ravChips() + serSec + `<h2 class="sec">תוצאות עבור "${esc(q)}"</h2>` + (res.length ? list(res, 'q' + q, false) : '<div class="empty">לא נמצאו שיעורים</div>');
   },
   fav() {
     const f = favs().map(u => byUid[u]).filter(Boolean);
@@ -437,6 +573,7 @@ const views = {
         `<div class="prow" style="margin:12px 0"><button class="btn ${isFav ? 'on' : ''}" id="fav">${isFav ? '★ במועדפים' : '☆ למועדפים'}</button></div>`}
       <div class="muted heard" id="heard">${esc(lastHeard(uid))}${s.youtube && !s.audio.length && ytStart(uid) ? ' · ממשיכים מ־' + fmtTime(positions()[uid].t) : ''}</div>
       ${isText(s) ? `<h2 class="sec">${s.txt ? 'השיעור' : 'השיעור בכתב'}</h2><div class="text article" id="body"><span class="muted">טוען…</span></div>` : ''}
+      ${shiurSeriesBox(uid)}
       <div id="trbox"></div><div id="study"></div>
       ${isText(s) ? '' : `<h2 class="sec">${s.source.startsWith('haravhendler') ? 'מקורות השיעור' : 'תיאור'}</h2><div class="text" id="txt"><span class="muted">טוען…</span></div>`}
       <p class="prow">${s.doc ? `<a class="btn" href="${esc(s.doc)}" target="_blank" rel="noopener">📄 ${s.txt || s.tx ? 'קריאה במקור (PDF)' : 'הדף הכתוב (PDF)'} ↗</a>` : ''}<a class="btn ${s.txt && s.doc ? '' : 'pri'}" href="${esc(s.pageUrl)}" target="_blank" rel="noopener">${s.txt ? (s.doc ? 'לעמוד השיעור ↗' : 'קריאה במקור ↗') : s.youtube && !s.audio.length ? 'צפייה ביוטיוב ↗' : s.spotify && !s.audio.length ? 'האזנה בספוטיפיי ↗' : 'לעמוד המקורי ↗'}</a>
@@ -694,7 +831,7 @@ function parentRoute() {
   const h = location.hash.replace(/^#\/?/, '').split('?')[0], p = h.split('/');
   if (p[0] === 's') { const s = byUid[decodeURIComponent(p.slice(1).join('/'))]; return s && s.cat ? '#/cat/' + encodeURIComponent(s.cat) : '#/' }
   if (p[0] === 'cat' && p[1]) { const c = DB.categories[decodeURIComponent(p.slice(1).join('/'))]; return c && c.parent ? '#/cat/' + encodeURIComponent(c.parent) : '#/cat' }
-  if ((p[0] === 'topics' || p[0] === 'par' || p[0] === 'chag') && p[1]) return '#/' + p[0];
+  if ((p[0] === 'topics' || p[0] === 'par' || p[0] === 'chag' || p[0] === 'series') && p[1]) return '#/' + p[0];
   return '#/';
 }
 window.goBack = () => { const sh = document.querySelector('.sheet.open'); if (sh) { sh.classList.remove('open'); return } navD() > 0 ? history.back() : (location.hash = parentRoute()) };
@@ -704,7 +841,7 @@ document.addEventListener('click', e => { if (e.target.closest('.fbar .btn')) se
 window.addEventListener('hashchange', () => { if (!history.state) history.replaceState({ d: lastD + 1 }, ''); lastD = navD(); render(); updBack(); scrollTo(0, 0) });
 $('#searchForm').onsubmit = e => { e.preventDefault(); location.hash = '#/search/' + encodeURIComponent($('#q').value.trim()) + (location.hash.includes('?') ? '?' + Q : '') };
 let deb; $('#q').oninput = e => { clearTimeout(deb); deb = setTimeout(() => { const v = e.target.value.trim(); if (v.length > 1) (location.hash.startsWith('#/search/') ? history.replaceState(history.state, '', '#/search/' + encodeURIComponent(v)) : history.pushState({ d: navD() + 1 }, '', '#/search/' + encodeURIComponent(v))), render() }, 300) };
-fetch('data/index.json', { cache: 'no-cache' }).then(r => r.json()).then(d => { DB = d; window.byUidRef = byUid; window.DBravName = ravName; d.shiurim.forEach(s => byUid[s.uid] = s); const SKR = new Set(d.ravs.filter(r => r.kind === 'sketches').map(r => r.id)); d.all = d.shiurim; d.extras = d.ravs.filter(r => SKR.has(r.id) && r.count); d.shiurim = d.shiurim.filter(s => !SKR.has(s.rav)); d.ravs = d.ravs.filter(r => !SKR.has(r.id)); render(); updBack() })
+fetch('data/index.json', { cache: 'no-cache' }).then(r => r.json()).then(d => { DB = d; window.byUidRef = byUid; window.DBravName = ravName; d.shiurim.forEach(s => byUid[s.uid] = s); const SKR = new Set(d.ravs.filter(r => r.kind === 'sketches').map(r => r.id)); d.all = d.shiurim; d.extras = d.ravs.filter(r => SKR.has(r.id) && r.count); d.shiurim = d.shiurim.filter(s => !SKR.has(s.rav)); d.ravs = d.ravs.filter(r => !SKR.has(r.id)); indexSeries(); render(); updBack() })
   .catch(() => app.innerHTML = '<div class="empty">שגיאה בטעינת הנתונים</div>');
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());

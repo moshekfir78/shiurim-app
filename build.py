@@ -395,7 +395,11 @@ for v in cats.values():
     if v.get("children"):
         v["children"] = [c for c in v["children"] if c not in _sk_cats]
 TAX = [t for t in TAX if t["id"] not in _sk_cats]
-json.dump({"topics": TAX, "parashot": [{"name": p[0], "book": p[1]} for p in PARASHOT], "schedule": SCH, "ravs": ravs, "sources": sources, "categories": cats, "shiurim": shiurim},
+from series import detect_series
+_ser_items = [r for r in items if r.get("rav") not in _sk_ravs]
+SERIES = detect_series(_ser_items, {k: v["name"] for k, v in RAVS.items()}, [{"name": p[0], "book": p[1]} for p in PARASHOT])
+print(f"series: {len(SERIES)} series ({sum(1 for x in SERIES if x.get('num'))} numbered), covering {sum(len(x['items']) for x in SERIES)}/{len(shiurim)} shiurim")
+json.dump({"topics": TAX, "parashot": [{"name": p[0], "book": p[1]} for p in PARASHOT], "schedule": SCH, "ravs": ravs, "sources": sources, "categories": cats, "series": SERIES, "shiurim": shiurim},
           open(os.path.join(PUB, "index.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
 print(f"parasha: {sum(1 for x in shiurim if x.get('par'))} shiurim classified, {len({i for x in shiurim for i in x.get('par', [])})}/54 parashot, schedule {len(SCH)} weeks")
 print(f"built: {len(sources)} sources, {len(cats)} categories, {len(shiurim)} shiurim, {merged} duplicates merged")
