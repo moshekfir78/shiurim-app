@@ -1,1 +1,1 @@
-{"podcast:ypt-maasiot-eldar:01eac14d-f7bc-4232-a54b-164f29617e46": {"status": "working", "at": "2026-12-20T06:41:03.265146+00:00", "issue": null}}
+{"podcast:ypt-maasiot-eldar:01eac14d-f7bc-4232-a54b-164f29617e46": {"status": "done", "at": "2026-12-20T07:38:32.494210+00:00", "issue": null, "seconds": 3430, "audioSeconds": 2858, "model": "ivrit-ai/whisper-large-v3-turbo-ct2 + gemini-3.7-flash / gemini-3-flash-preview", "source": "ivrit.ai · מהיר", "mode": "fast"}}
