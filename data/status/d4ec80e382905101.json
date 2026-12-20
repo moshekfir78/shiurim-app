@@ -1,1 +1,1 @@
-{"youtube:B_wOpPOvWi8": {"status": "working", "at": "2026-12-20T13:41:03.126942+00:00", "issue": null}}
+{"youtube:B_wOpPOvWi8": {"status": "done", "at": "2026-12-20T13:54:23.830121+00:00", "issue": null, "seconds": 785, "audioSeconds": 3519, "model": "gemini-3.6-flash", "source": "Gemini · מהיר", "mode": "fast"}}
