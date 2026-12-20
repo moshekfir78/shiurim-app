@@ -1,1 +1,1 @@
-{"youtube:C5iRf1PGRfI": {"status": "working", "at": "2026-12-20T13:54:53.090499+00:00", "issue": null}}
+{"youtube:C5iRf1PGRfI": {"status": "done", "at": "2026-12-20T14:18:03.084584+00:00", "issue": null, "seconds": 1376, "audioSeconds": 2717, "model": "gemini-3-flash-preview", "source": "Gemini · מהיר", "mode": "fast"}}
