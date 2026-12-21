@@ -190,13 +190,16 @@ function list(base, key, grouped) {
   let body;
   const gs = grouped && arr.length > 40 ? groupsOf(arr) : null;
   if (gs && gs.length > 1 && gs[0].items.length < arr.length * 0.9 && !Q.get('flat'))
-    body = `<div class="muted gnote">מחולק ל־${gs.length} קבוצות · <a onclick="setF('flat','1')">הצג כרשימה אחת</a></div>` +
+    body = `<div class="muted gnote">מחולק ל־${gs.length} קבוצות · <a onclick="setF(&quot;flat&quot;,&quot;1&quot;)">הצג כרשימה אחת</a></div>` +
       gs.map(g => `<details class="grp" ${gs.length <= 3 ? 'open' : ''}><summary>${esc(g.label)} <b>${g.items.length}</b></summary>${pagedList(g.items, k + g.k, 20)}</details>`).join('');
   else body = (Q.get('flat') && grouped ? `<div class="muted gnote"><a onclick="setF('flat','')">הצג בקבוצות</a></div>` : '') + (arr.length ? pagedList(arr, k) : '<div class="empty">אין שיעורים התואמים לסינון</div>');
   return filterUI(base) + `<div class="muted">${arr.length} שיעורים</div>` + body;
 }
-function topicTiles(ids, base) {
-  return `<div class="grid">${ids.map(id => { const n = base.filter(s => (s.tp || []).includes(id)).length; return n ? `<a class="tile tt" style="--c:${tColor(id)}" href="#/topics/${encodeURIComponent(id)}${location.hash.includes('?') ? '?' + Q : ''}"><div class="t">${esc(topicName(id))}</div><div class="n">${n} שיעורים</div></a>` : '' }).join('')}</div>`;
+function topicTiles(ids, base, other = 0) {
+  const qs = location.hash.includes('?') ? '?' + Q : '';
+  return '<div class="grid">' + ids.map(id => { const n = base.filter(s => (s.tp || []).includes(id)).length; const ns = topicSeries(id, curRav()).length;
+    return n || ns ? '<a class="tile tt" style="--c:' + tColor(id) + '" href="#/topics/' + encodeURIComponent(id) + qs + '"><div class="t">' + esc(topicName(id)) + '</div><div class="n">' + n + ' שיעורים' + (ns ? ' · ' + ns + ' סדרות' : '') + '</div></a>' : '' }).join('') +
+    (other ? '<a class="tile tt" href="#/topics/other' + qs + '"><div class="t">אחר</div><div class="n">' + other + ' סדרות</div></a>' : '') + '</div>';
 }
 // ---------- holiday shortcuts (beside the weekly-parsha card) ----------
 // Hebrew dates are computed on the device with the built-in Hebrew calendar (Intl, Israel time), so it is free and offline.
@@ -343,6 +346,88 @@ function indexSeries() {
     ser.items.forEach((u, i) => { if (!seriesByUid[u]) seriesByUid[u] = { ser, i } });
   });
 }
+// ---------- v66: series belong to topics ----------
+// Each series gets one topic: the top-level topic most of its shiurim are classified under; if the shiurim carry no clear
+// topic, the series name, its source category and finally the episode titles are checked for topic keywords.
+// A series that fits no topic goes to "אחר" (#/topics/other). It is always listed under the series button (#/series).
+let seriesTopic = {}, seriesByTopic = {};
+const SER_KW = [
+  ['chasidut', /חסידות|חסידי|תניא|ליקוטי מוהר|רבי נחמן|ר' נחמן|בעל שם טוב|בעש["״]ט|שפת אמת|מי השילוח|קבצנים|סיפורי מעשיות|קוצק|איזביצ|פשיסח|רבי צדוק|ברסלב|חב["״]ד|אדמו["״]ר/],
+  ['kabbala', /קבלה|זוהר(?! מאור)|ספירות|האר["״]י|עץ חיים|תורת הסוד|מיסטיקה|צמצום/],
+  ['kook', /הרב קוק|הראי["״]ה|ראי["״]ה|עין אי["״]ה|אורות|לנבוכי הדור/],
+  ['musar', /מוסר|מידות|מסילת ישרים|חובות הלבבות|שערי תשובה/],
+  ['gemara', /גמרא|תלמוד|סוגי|מסכת|דף יומי|למדנ|פרק הכונס|פרק הזהב|אוקימתות|מיגו/],
+  ['mishna', /משניות|משנה(?! תורה| ברורה)|פרקי אבות/],
+  ['halacha', /הלכה|הלכות|הלכתי|פסיק|שו["״]ע|שולחן ערוך|מצוות|מצוה|מצווה|גיור|חילול שבת/],
+  ['parasha', /פרשת|פרשה|מדרש רבה/],
+  ['chag', /חנוכה|פורים|פסח|סוכות|שבועות|ראש השנה|יום כיפור|יום הכיפורים|תשעה באב|אלול|תשובה|סליחות|הושענא|ל["״]ג בעומר|יום העצמאות|חגים|מועדים/],
+  ['tanach', /תנ["״]ך|נביאים|נביא|ספר (בראשית|שמות|ויקרא|במדבר|דברים|שמואל|מלכים|יהושע|שופטים|ישעיהו|ירמיהו|יחזקאל|תהילים|איוב)|מגילת|תהילים|תהלים|ישעיהו|ירמיהו|יחזקאל|שמואל|מלכים|יהושע|שופטים|איוב|משלי|קהלת|דניאל|עזרא|נחמיה|דברי הימים|שיר השירים|פרקי אלישע/],
+  ['emuna', /אמונה|מחשב|הגות|פילוסופ|אפלטונ|לוגיק|ספק|אפיסטמ|רצון חופשי|בחירה|סולובייצ|שג["״]ר|משיחיות|נבואה|תארים|מטאפיז|אתיקה|שכל|מהות/],
+  ['tefila', /תפילה|תפילת|סידור|פיוט|ברכות השחר/],
+  ['eretz', /ארץ ישראל|ציונות|מדינת ישראל/],
+  ['chinuch', /חינוך|הורים|זוגיות|משפחה|נישואין/],
+  ['current', /מלחמה|חטופים|אקטואלי|קורונה|גלצ|שאלה קשה/],
+];
+const SER_BOOKS = ['בראשית', 'שמות', 'ויקרא', 'במדבר', 'דברים', 'יהושע', 'שופטים', 'שמואל', 'מלכים', 'ישעיהו', 'ירמיהו', 'יחזקאל', 'תהילים', 'איוב', 'משלי', 'קהלת', 'יונה', 'רות', 'אסתר', 'דניאל', 'עזרא', 'נחמיה'];
+const SER_MAS = ['ברכות', 'שבת', 'עירובין', 'פסחים', 'יומא', 'סוכה', 'ביצה', 'חגיגה', 'יבמות', 'כתובות', 'נדרים', 'נזיר', 'סוטה', 'גיטין', 'קידושין', 'בבא קמא', 'בבא מציעא', 'בבא בתרא', 'סנהדרין', 'מכות', 'שבועות', 'עבודה זרה', 'זבחים', 'מנחות', 'חולין', 'תמורה', 'תמיד', 'נידה'];
+function serKw(text) {
+  text = String(text || '');
+  for (const [id, re] of SER_KW) if (re.test(text)) return id;
+  const t = text.trim();
+  if (SER_BOOKS.some(b => new RegExp('^' + b + "( [אב]['׳]?)?$").test(t))) return 'tanach';
+  if (SER_MAS.includes(t)) return 'gemara';
+  return null;
+}
+function seriesTopicOf(ser) {
+  const its = ser.items.map(u => byUid[u]).filter(Boolean), n = its.length || 1;
+  const cnt = {};
+  its.forEach(x => new Set((x.tp || []).filter(t => !t.includes(':'))).forEach(t => cnt[t] = (cnt[t] || 0) + 1));
+  const top = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
+  if (top && top[1] / n >= 0.3) return top[0];
+  const byTitle = serKw(ser.title); if (byTitle) return byTitle;
+  const pc = {};
+  its.forEach(x => { const k = serKw(catPath(x.cat).slice(1).map(c => c.title).join(' / ')); if (k) pc[k] = (pc[k] || 0) + 1 });
+  const pcTop = Object.entries(pc).sort((a, b) => b[1] - a[1])[0];
+  if (pcTop && pcTop[1] / n >= 0.5) return pcTop[0];
+  if (top && top[1] / n >= 0.15) return top[0];
+  const ec = {};
+  its.forEach(x => { const k = serKw(x.title); if (k) ec[k] = (ec[k] || 0) + 1 });
+  const ecTop = Object.entries(ec).sort((a, b) => b[1] - a[1])[0];
+  if (ecTop && ecTop[1] / n >= 0.4) return ecTop[0];
+  return 'other';
+}
+function indexSeriesTopics() {
+  seriesTopic = {}; seriesByTopic = {};
+  Object.values(seriesById).forEach(ser => {
+    const t = seriesTopicOf(ser); seriesTopic[ser.id] = t;
+    (seriesByTopic[t] = seriesByTopic[t] || []).push(ser);
+  });
+}
+const topicLabel = id => id === 'other' ? 'אחר' : topicName(id);
+// series shown inside a topic: for a top-level topic, the series assigned to it; for a sub-topic, series of the parent
+// whose shiurim are mostly in that sub-topic (or whose name mentions it)
+function topicSeries(id, rav) {
+  const t = DB.topics.find(x => x.id === id);
+  let arr;
+  if (id === 'other') arr = seriesByTopic.other || [];
+  else if (!t) return [];
+  else if (!t.parent) arr = seriesByTopic[id] || [];
+  else {
+    const nm = t.name.replace(/^מסכת\s+/, '');
+    arr = (seriesByTopic[t.parent] || []).concat(seriesByTopic.other || []).filter(ser => {
+      const its = ser.items.map(u => byUid[u]).filter(Boolean);
+      const k = its.filter(x => (x.tp || []).includes(id)).length;
+      return (its.length && k / its.length >= 0.3) || ser.title.includes(nm);
+    });
+  }
+  return rav ? arr.filter(s => s.rav === rav) : arr;
+}
+function topicSeriesSection(id) {
+  const arr = topicSeries(id, curRav());
+  if (!arr.length) return '';
+  return '<h2 class="sec">סדרות בנושא (' + arr.length + ')</h2>' + pagedSeries(arr, 'ts' + id + curRav(), !curRav(), 6);
+}
+
 function serProgress(ser) {
   const pos = positions();
   let heard = 0, lastIdx = -1, lastAt = 0;
@@ -420,6 +505,37 @@ function pagedSeries(arr, key, showRav, step = 36) {
   return `<div class="ser-grid">${arr.slice(0, n).map(s => seriesCard(s, showRav)).join('')}</div>` +
     (arr.length > n ? `<button class="more" onclick="window['_ns_${key}']=${n + step};render()">הצג עוד (${arr.length - n})</button>` : '');
 }
+// ---------- v66: main menu ----------
+const MI = {
+  rav: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.6-3.8 3.6-6 7.2-6s6.6 2.2 7.2 6"/></svg>',
+  topic: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h6.5a2 2 0 0 1 2 2V19a2 2 0 0 0-2-1.5H4z"/><path d="M20 5.5h-6.5a2 2 0 0 0-2 2V19a2 2 0 0 1 2-1.5H20z"/></svg>',
+  par: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v16l-5-3-5 3z"/></svg>',
+  ser: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="1.6"/></svg>',
+};
+function mainMenu() {
+  const w = currentParasha();
+  const nr = DB.ravs.filter(x => x.count).length, nt = DB.topics.filter(t => !t.parent).length;
+  const card = (href, ic, t, sub) => '<a class="mcard" href="' + href + '"><span class="mi">' + MI[ic] + '</span><span class="mt">' + t + '</span><span class="ms">' + sub + '</span></a>';
+  return '<nav class="mmenu" aria-label="תפריט ראשי">' +
+    card('#/cat', 'rav', 'רבנים', nr + ' רבנים') +
+    card('#/topics', 'topic', 'נושאים', 'חסידות, קבלה ועוד · ' + nt + ' נושאים') +
+    card('#/par', 'par', 'פרשת שבוע', w && w.name ? esc(w.name) : 'לפי פרשות') +
+    '</nav>';
+}
+function seriesEntry() {
+  const n = Object.keys(seriesById).length;
+  if (!n) return '';
+  return '<a class="serentry" href="#/series"><span class="mi">' + MI.ser + '</span><span class="se-t"><b>סדרות שיעורים</b><span>' + n + ' סדרות, מסודרות לפי נושאים</span></span><span class="se-go" aria-hidden="true">‹</span></a>';
+}
+function ravFilterNote() {
+  const r = curRav();
+  return r ? '<div class="rnote">מסונן לפי: <b>' + esc(ravName(r)) + '</b> <a onclick="setRav(\'\')">הצג את כל הרבנים ✕</a></div>' : '';
+}
+function mineLinks() {
+  const nf = favs().filter(u => byUid[u]).length;
+  return '<nav class="mine" aria-label="האזור האישי"><a href="#/fav">★ מועדפים' + (nf ? ' <b>' + nf + '</b>' : '') + '</a><a href="#/notes">✎ הערות ושלי</a></nav>';
+}
+
 const views = {
   series(id) {
     if (id) {
@@ -450,9 +566,17 @@ const views = {
       const ws = sq.split(/\s+/);
       arr = arr.filter(s => { const hay = s.title + ' ' + ravName(s.rav); return ws.every(w => hay.includes(w)) });
     }
+    if (!r && !sq && !Q.get('flat')) {
+      const order = DB.topics.filter(t => !t.parent).map(t => t.id).concat('other');
+      let h = ravChips() + '<h1 class="page">סדרות שיעורים</h1>' +
+        '<div class="muted">' + arr.length + ' סדרות · ' + arr.reduce((a, s) => a + s.items.length, 0) + ' שיעורים · לפי נושאים · <a onclick="setF(&quot;flat&quot;,&quot;1&quot;)">הצג כרשימה אחת</a></div>' +
+        '<div class="ser-filter"><input type="search" id="serQ" placeholder="סינון סדרות לפי שם…" value="" oninput="window._serF(this.value)"></div>';
+      order.forEach(t => { const g = arr.filter(x => seriesTopic[x.id] === t); if (g.length) h += '<h2 class="sec">' + esc(topicLabel(t)) + ' (' + g.length + ') <a href="#/topics/' + encodeURIComponent(t) + '">לנושא ›</a></h2>' + pagedSeries(g, 'stg' + t, true, 6) });
+      return h;
+    }
     return ravChips() +
       `<h1 class="page">סדרות שיעורים${r ? ' · ' + esc(ravName(r)) : ''}</h1>` +
-      `<div class="muted">${arr.length} סדרות · ${arr.reduce((a, s) => a + s.items.length, 0)} שיעורים</div>` +
+      `<div class="muted">${arr.length} סדרות · ${arr.reduce((a, s) => a + s.items.length, 0)} שיעורים${!r && !sq ? ` · <a onclick="setF('flat','')">הצג לפי נושאים</a>` : ''}</div>` +
       `<div class="ser-filter"><input type="search" id="serQ" placeholder="סינון סדרות לפי שם…" value="${esc(sq)}" oninput="window._serF(this.value)"></div>` +
       (arr.length ? pagedSeries(arr, 'all' + r + sq, !r, 36) : '<div class="empty">לא נמצאו סדרות תואמות</div>');
   },
@@ -468,14 +592,22 @@ const views = {
     const base = byRav(DB.shiurim);
     if (!id) {
       const n = base.filter(s => s.tp).length;
-      return ravChips() + `<h1 class="page">נושאים</h1><div class="muted">${n} מתוך ${base.length} שיעורים מסווגים לנושא</div>` + topicTiles(DB.topics.filter(t => !t.parent).map(t => t.id), base);
+      const oth = topicSeries('other', curRav()).length;
+      return ravChips() + '<h1 class="page">נושאים</h1><div class="muted">' + n + ' מתוך ' + base.length + ' שיעורים מסווגים לנושא · כל נושא כולל את הסדרות שלו</div>' +
+        topicTiles(DB.topics.filter(t => !t.parent).map(t => t.id), base, oth) + seriesEntry();
+    }
+    if (id === 'other') {
+      const arr = topicSeries('other', curRav());
+      return '<nav class="crumbs"><a href="#/">בית</a><span class="sep">›</span><a href="#/topics">נושאים</a></nav>' + ravChips() +
+        '<h1 class="page">אחר</h1><div class="muted">סדרות שלא שויכו לנושא מסוים</div>' +
+        (arr.length ? pagedSeries(arr, 'tsother' + curRav(), !curRav(), 36) : '<div class="empty">אין סדרות כאן</div>');
     }
     const t = DB.topics.find(x => x.id === id); if (!t) return '<div class="empty">נושא לא נמצא</div>';
     const kids = DB.topics.filter(x => x.parent === id).map(x => x.id);
     const pool = DB.shiurim.filter(s => (s.tp || []).includes(id));
     return `<nav class="crumbs"><a href="#/">בית</a><span class="sep">›</span><a href="#/topics">נושאים</a>${t.parent ? `<span class="sep">›</span><a href="#/topics/${encodeURIComponent(t.parent)}">${esc(topicName(t.parent))}</a>` : ''}</nav>` +
       ravChips() + `<h1 class="page">${esc(t.name)}</h1>` + (id === 'parasha' ? '<p><a class="btn" href="#/par">לתצוגת הפרשות ›</a></p>' : '') +
-      (kids.length ? `<h2 class="sec">תתי־נושאים</h2>` + topicTiles(kids, base) : '') + `<h2 class="sec">שיעורים</h2>` + list(pool, 'tp' + id, true);
+      (kids.length ? `<h2 class="sec">תתי־נושאים</h2>` + topicTiles(kids, base) : '') + topicSeriesSection(id) + `<h2 class="sec">שיעורים</h2>` + list(pool, 'tp' + id, true);
   },
   par(i) {
     const cur = (currentParasha() || { par: [] }).par;
@@ -501,21 +633,17 @@ const views = {
     const cont = Object.entries(pos).filter(([u]) => !curRav() || (byUid[u] || {}).rav === curRav()).filter(([u, p]) => byUid[u] && p.d && p.t > 15 && p.t < p.d - 20)
       .sort((a, b) => b[1].at - a[1].at).slice(0, 5).map(([u]) => byUid[u]);
     const r = curRav();
-    let h = skCard() + ravChips() + shortcutCards();
+    let h = skCard() + mainMenu() + ravFilterNote() + shortcutCards() + seriesEntry() + mineLinks();
     const rc = recents(), recent = Object.keys(rc).filter(u => byUid[u] && (!curRav() || byUid[u].rav === curRav())).sort((a, b) => rc[b] - rc[a]).slice(0, 10).map(u => byUid[u]);
-    if (recent.length) h += `<h2 class="sec">לאחרונה</h2><div class="list">${recent.map(item).join('')}</div>`;
-    else if (cont.length) h += `<h2 class="sec">המשך האזנה</h2><div class="list">${cont.map(item).join('')}</div>`;
-    if (r) {
+    if (recent.length) h += '<h2 class="sec">לאחרונה</h2><div class="list">' + recent.map(item).join('') + '</div>';
+    else if (cont.length) h += '<h2 class="sec">המשך האזנה</h2><div class="list">' + cont.map(item).join('') + '</div>';
+    if (r && DB.categories['rav:' + r]) {
       const rs = seriesByRav[r] || [];
-      if (rs.length) h += `<h2 class="sec">סדרות (${rs.length}) <a href="#/series?r=${encodeURIComponent(r)}">כל הסדרות ›</a></h2><div class="ser-grid">${rs.slice(0, 6).map(s => seriesCard(s, false)).join('')}</div>`;
-      h += `<h2 class="sec">נושאים <a href="#/cat/rav:${r}">הכול</a></h2>` + tiles(DB.categories['rav:' + r].children.slice(0, 12));
-    } else {
-      h += `<h2 class="sec">רבנים</h2>` + tiles(DB.ravs.filter(x => x.count).map(x => 'rav:' + x.id)) + extrasSec();
-      const feat = featuredSeries(6);
-      if (feat.length) h += `<h2 class="sec">סדרות שיעורים <a href="#/series">לכל הסדרות (${Object.keys(seriesById).length}) ›</a></h2><div class="ser-grid">${feat.map(s => seriesCard(s, true)).join('')}</div>`;
+      if (rs.length) h += '<h2 class="sec">סדרות (' + rs.length + ') <a href="#/series?r=' + encodeURIComponent(r) + '">כל הסדרות ›</a></h2><div class="ser-grid">' + rs.slice(0, 6).map(s => seriesCard(s, false)).join('') + '</div>';
+      h += '<h2 class="sec">נושאים <a href="#/cat/rav:' + r + '">הכול</a></h2>' + tiles(DB.categories['rav:' + r].children.slice(0, 12));
     }
     const all = byRav(DB.shiurim), hm = mOf();
-    h += `<h2 class="sec">שיעורים אחרונים</h2>` + mseg(all) + pagedList(all.filter(s => mOk(s, hm)), 'home' + r + hm, 15);
+    h += '<h2 class="sec">שיעורים אחרונים</h2>' + mseg(all) + pagedList(all.filter(s => mOk(s, hm)), 'home' + r + hm, 15);
     return h;
   },
   cat(id) {
@@ -819,7 +947,8 @@ function render() {
   const view = views[parts[0]] ? parts[0] : 'home';
   const arg = parts.slice(1).map(decodeURIComponent).join('/');
   app.innerHTML = views[view](arg);
-  document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('act', a.dataset.tab === (view === 's' ? '' : view)));
+  const tabOf = { s: '', chag: 'par', series: 'series' };
+  document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('act', a.dataset.tab === (view in tabOf ? tabOf[view] : view)));
 }
 window.render = render;
 views.notes = () => { setTimeout(() => Study.notesView(app), 0); return '<div class="loading">טוען…</div>' };
@@ -841,7 +970,7 @@ document.addEventListener('click', e => { if (e.target.closest('.fbar .btn')) se
 window.addEventListener('hashchange', () => { if (!history.state) history.replaceState({ d: lastD + 1 }, ''); lastD = navD(); render(); updBack(); scrollTo(0, 0) });
 $('#searchForm').onsubmit = e => { e.preventDefault(); location.hash = '#/search/' + encodeURIComponent($('#q').value.trim()) + (location.hash.includes('?') ? '?' + Q : '') };
 let deb; $('#q').oninput = e => { clearTimeout(deb); deb = setTimeout(() => { const v = e.target.value.trim(); if (v.length > 1) (location.hash.startsWith('#/search/') ? history.replaceState(history.state, '', '#/search/' + encodeURIComponent(v)) : history.pushState({ d: navD() + 1 }, '', '#/search/' + encodeURIComponent(v))), render() }, 300) };
-fetch('data/index.json', { cache: 'no-cache' }).then(r => r.json()).then(d => { DB = d; window.byUidRef = byUid; window.DBravName = ravName; d.shiurim.forEach(s => byUid[s.uid] = s); const SKR = new Set(d.ravs.filter(r => r.kind === 'sketches').map(r => r.id)); d.all = d.shiurim; d.extras = d.ravs.filter(r => SKR.has(r.id) && r.count); d.shiurim = d.shiurim.filter(s => !SKR.has(s.rav)); d.ravs = d.ravs.filter(r => !SKR.has(r.id)); indexSeries(); render(); updBack() })
+fetch('data/index.json', { cache: 'no-cache' }).then(r => r.json()).then(d => { DB = d; window.byUidRef = byUid; window.DBravName = ravName; d.shiurim.forEach(s => byUid[s.uid] = s); const SKR = new Set(d.ravs.filter(r => r.kind === 'sketches').map(r => r.id)); d.all = d.shiurim; d.extras = d.ravs.filter(r => SKR.has(r.id) && r.count); d.shiurim = d.shiurim.filter(s => !SKR.has(s.rav)); d.ravs = d.ravs.filter(r => !SKR.has(r.id)); indexSeries(); indexSeriesTopics(); render(); updBack() })
   .catch(() => app.innerHTML = '<div class="empty">שגיאה בטעינת הנתונים</div>');
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());

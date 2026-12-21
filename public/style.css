@@ -389,3 +389,31 @@ h1.page+.muted+.badges{margin:6px 0 10px}
   .ser-nav{grid-template-columns:1fr}
   .ser-nav-next{text-align:start}
 }
+
+/* v66: main menu — רבנים / נושאים / פרשת שבוע, plus a series entry */
+.mmenu{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:4px 0 12px}
+.mcard{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px 14px 16px;display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-height:118px;box-shadow:var(--sh,0 1px 3px #0001);transition:border-color .15s,box-shadow .15s}
+.mcard:hover{border-color:var(--pri);box-shadow:0 3px 12px #0f3d4a14}
+.mcard .mi{width:38px;height:38px;border-radius:10px;background:#eef3f5;display:grid;place-items:center;color:var(--pri);margin-bottom:4px}
+.mi svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.mcard .mt{font-weight:700;font-size:1.15rem;color:var(--pri)}
+.mcard .ms{font-size:.82rem;color:var(--muted);line-height:1.35}
+.serentry{display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--line);border-inline-start:3px solid var(--acc);border-radius:var(--r);padding:12px 14px;margin:10px 0 4px}
+.serentry:hover{border-color:#d8c9a6}
+.serentry .mi{width:36px;height:36px;border-radius:10px;background:#faf5ea;color:var(--acc);display:grid;place-items:center;flex:0 0 auto}
+.serentry .se-t{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+.serentry .se-t b{font-weight:700;color:var(--ink)}
+.serentry .se-t span{font-size:.82rem;color:var(--muted)}
+.serentry .se-go{color:var(--muted);font-size:1.4rem;line-height:1}
+.mine{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 2px}
+.mine a{font-size:.86rem;color:var(--pri);border:1px solid var(--line);background:var(--card);border-radius:999px;padding:6px 12px}
+.mine a b{color:var(--muted);font-weight:500}
+.rnote{font-size:.86rem;color:var(--muted);margin:2px 2px 6px}
+.rnote a{color:var(--pri);cursor:pointer;margin-inline-start:6px}
+.muted a{cursor:pointer}
+@media (max-width:560px){
+  .mmenu{gap:8px}
+  .mcard{padding:12px 10px;min-height:104px;align-items:center;text-align:center}
+  .mcard .mt{font-size:1.02rem}
+  .mcard .ms{font-size:.74rem}
+}
