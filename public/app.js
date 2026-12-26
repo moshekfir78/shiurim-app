@@ -185,6 +185,61 @@ function groupsOf1(arr, coarse) {
   });
   return Object.values(g).sort((a, b) => a.ord !== b.ord ? a.ord - b.ord : b.items.length - a.items.length);
 }
+// ---------- v67: parsha shiurim in groups (לפי רב / לפי נושא / רשימה מלאה) ----------
+// Topic of a parsha shiur = its most telling topic besides "פרשת השבוע" itself. A specific topic (חסידות, קבלה, אמונה…)
+// wins over the general תנ"ך tag that most parsha shiurim carry; shiurim with no other topic go to "שיעורים כלליים בפרשה".
+const PT_ORDER = ['chasidut', 'kabbala', 'kook', 'emuna', 'musar', 'halacha', 'gemara', 'mishna', 'chag', 'tefila', 'eretz', 'chinuch', 'current', 'tanach'];
+const PT_GENERAL = 'שיעורים כלליים בפרשה';
+function parTopic(s) {
+  const tp = (s.tp || []).filter(t => t !== 'parasha');
+  const par = t => t.split(':')[0];
+  const spec = PT_ORDER.filter(p => p !== 'tanach' && tp.some(t => par(t) === p));
+  const pick = spec[0] || (tp.some(t => par(t) === 'tanach') ? 'tanach' : '');
+  if (!pick) return { k: '~', label: PT_GENERAL, ord: 999 };
+  const leaf = tp.find(t => t.startsWith(pick + ':'));
+  // holiday / Tanya leaves are telling; a chumash book (תנ"ך:בראשית) is not, inside a parsha
+  const useLeaf = leaf && (pick === 'chag' || pick === 'chasidut');
+  return useLeaf ? { k: leaf, label: topicName(leaf), ord: PT_ORDER.indexOf(pick) + 0.5 } : { k: pick, label: topicName(pick), ord: PT_ORDER.indexOf(pick) };
+}
+function parGroups(arr, mode) {
+  const g = {};
+  if (mode === 'rav') {
+    const order = DB.ravs.map(r => r.id);
+    arr.forEach(s => { const k = 'r:' + s.rav; (g[k] = g[k] || { k, label: ravName(s.rav) || 'ללא רב', rav: s.rav, ord: 0, items: [] }).items.push(s) });
+    return Object.values(g).sort((a, b) => b.items.length - a.items.length || order.indexOf(a.rav) - order.indexOf(b.rav));
+  }
+  arr.forEach(s => { const t = parTopic(s); (g[t.k] = g[t.k] || { ...t, items: [] }).items.push(s) });
+  return Object.values(g).sort((a, b) => a.ord - b.ord || b.items.length - a.items.length);
+}
+// chosen grouping is remembered on this device; with one rav already selected, "לפי רב" would be a single group, so "לפי נושא" is the default
+const parMode = () => { const g = Q.get('g'); if (['rav', 'topic', 'flat'].includes(g)) return g; const s = LS.get('pg', ''); if (['rav', 'topic', 'flat'].includes(s) && !(s === 'rav' && curRav())) return s; return curRav() ? 'topic' : 'rav' };
+window.setPG = m => { LS.set('pg', m); setF('g', m) };
+const parOpen = {};   // which groups the user opened / closed (kept across re-renders such as "עוד")
+window.pgTog = (k, open) => { parOpen[k] = open };
+function parGroupSwitch(arr, mode) {
+  const opts = [['rav', 'לפי רב', parGroups(arr, 'rav').length], ['topic', 'לפי נושא', parGroups(arr, 'topic').length], ['flat', 'רשימה מלאה', 0]];
+  return '<div class="pgbar"><span class="pg-lbl">תצוגה:</span><div class="mseg pgseg" role="group" aria-label="קיבוץ השיעורים">' +
+    opts.map(([v, l, n]) => '<button class="' + (mode === v ? 'on' : '') + '" aria-pressed="' + (mode === v) + '" onclick="setPG(\'' + v + '\')">' + l + (n ? ' <b>' + n + '</b>' : '') + '</button>').join('') + '</div></div>';
+}
+function parList(base, key) {
+  const arr = applyF(base), mode = parMode(), k = key + fKey() + mode;
+  let body;
+  if (!arr.length) body = '<div class="empty">אין שיעורים התואמים לסינון</div>';
+  else if (mode === 'flat') body = pagedList(arr, k);
+  else {
+    const gs = parGroups(arr, mode), pre = key + '|' + mode + '|' + curRav() + '|';
+    const dflt = i => gs.length <= 2 || i === 0;   // first group open, the rest closed so every group header is reachable at a glance
+    body = '<div class="pgroups">' + gs.map((g, i) => {
+      const id = pre + g.k, open = id in parOpen ? parOpen[id] : dflt(i);
+      return '<details class="grp pgrp"' + (open ? ' open' : '') + ' ontoggle="pgTog(' + JSON.stringify(id).replace(/"/g, '&quot;') + ',this.open)"><summary>' +
+        (mode === 'rav' ? av(g.rav) : '<i class="pgic" aria-hidden="true">' + (TICON[g.k] || (g.k === '~' ? '📜' : '•')) + '</i>') +
+        '<span class="pg-name">' + esc(g.label) + '</span> <b>' + g.items.length + '</b></summary>' + pagedList(g.items, k + g.k, 20) + '</details>';
+    }).join('') + '</div>';
+  }
+  return filterUI(base) + parGroupSwitch(arr, mode) + '<div class="muted pcount">' + arr.length + ' שיעורים' +
+    (arr.length && mode !== 'flat' ? ' · ' + (mode === 'rav' ? 'מקובצים לפי רב' : 'מקובצים לפי נושא') : '') + '</div>' + body;
+}
+
 function list(base, key, grouped) {
   const arr = applyF(base), k = key + fKey();
   let body;
@@ -612,7 +667,13 @@ const views = {
   par(i) {
     const cur = (currentParasha() || { par: [] }).par;
     if (i === '' || i === undefined) {
+      const wk = currentParasha() || { par: [], name: '' };
+      const wkS = DB.shiurim.filter(s => (s.par || []).some(x => wk.par.includes(x)));
       let h = ravChips() + shortcutCards() + `<h1 class="page">פרשת השבוע</h1>`;
+      if (wk.par.length) h += `<h2 class="sec pwk">${esc(wk.name)} <span class="badge">השבוע</span>` +
+        (wk.par.length === 1 ? ` <a href="#/par/${wk.par[0]}">לעמוד הפרשה ›</a>` : ' ' + wk.par.map(x => `<a href="#/par/${x}">פרשת ${esc(DB.parashot[x].name)} ›</a>`).join(' ')) + `</h2>` +
+        (byRav(wkS).length ? parList(wkS, 'parw' + wk.par.join('_')) : '<div class="empty">אין עדיין שיעורים לפרשה זו</div>');
+      h += '<h2 class="sec">כל הפרשות</h2>';
       ['בראשית', 'שמות', 'ויקרא', 'במדבר', 'דברים'].forEach(book => {
         h += `<h2 class="sec">ספר ${book}</h2><div class="pgrid">` + DB.parashot.map((p, k) => [p, k]).filter(([p]) => p.book === book).map(([p, k]) => {
           const n = parShiurim(k).length;
@@ -626,7 +687,7 @@ const views = {
     const nav = `<div class="prow">${i > 0 ? `<a class="btn" href="#/par/${i - 1}">› פרשת ${esc(DB.parashot[i - 1].name)}</a>` : ''}<span style="flex:1"></span>${i < 53 ? `<a class="btn" href="#/par/${i + 1}">פרשת ${esc(DB.parashot[i + 1].name)} ‹</a>` : ''}</div>`;
     return `<nav class="crumbs"><a href="#/">בית</a><span class="sep">›</span><a href="#/par">פרשת השבוע</a><span class="sep">›</span><span>ספר ${esc(p.book)}</span></nav>` + ravChips() +
       `<h1 class="page">פרשת ${esc(p.name)}${cur.includes(i) ? ' <span class="badge">השבוע</span>' : ''}</h1>` + nav +
-      (plist.length ? list(DB.shiurim.filter(s => (s.par || []).includes(i)), 'par' + i, false) : '<div class="empty">אין עדיין שיעורים לפרשה זו</div>') + nav;
+      (plist.length ? parList(DB.shiurim.filter(s => (s.par || []).includes(i)), 'par' + i) : '<div class="empty">אין עדיין שיעורים לפרשה זו</div>') + nav;
   },
   home() {
     const pos = positions();

@@ -417,3 +417,24 @@ h1.page+.muted+.badges{margin:6px 0 10px}
   .mcard .mt{font-size:1.02rem}
   .mcard .ms{font-size:.74rem}
 }
+
+/* v67: parsha shiurim grouped by rav / topic */
+.pgbar{display:flex;align-items:center;gap:8px;margin:10px 0 2px;flex-wrap:wrap}
+.pgbar .pg-lbl{font-size:.86rem;color:var(--muted);flex:0 0 auto}
+.mseg.pgseg{margin:0;flex:1 1 260px;max-width:460px}
+.pcount{margin:6px 2px 4px;font-size:.86rem}
+.pgroups{margin-top:4px}
+.pgrp summary{gap:10px}
+.pgrp summary .av{width:28px;height:28px;font-size:.74rem}
+.pgrp .pgic{font-style:normal;width:28px;height:28px;border-radius:50%;background:#f3f0e8;display:inline-grid;place-items:center;font-size:.9rem;flex:0 0 auto}
+.pgrp .pg-name{flex:1;min-width:0}
+.pgrp summary b{margin-inline-start:auto}
+.pgrp .list{padding-bottom:6px}
+.pgrp .more{margin:4px 0 10px}
+h2.sec.pwk{justify-content:flex-start;gap:8px;flex-wrap:wrap}
+h2.sec.pwk a{margin-inline-start:auto}
+@media (max-width:420px){
+  .pgbar .pg-lbl{display:none}
+  .mseg.pgseg{flex-basis:100%;max-width:none}
+  .mseg.pgseg button{padding:7px 4px;font-size:.86rem}
+}
