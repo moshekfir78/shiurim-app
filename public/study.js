@@ -262,7 +262,7 @@ function trLines(c) {
 const mdPlain = t => String(t || '').replace(/\*\*(.+?)\*\*/g, '$1');
 const plain = (s, c) => {
   const o = expOpt(), n = (cur.notes || []).slice().sort((a, b) => (a.t ?? 1e9) - (b.t ?? 1e9));
-  const M = exMeta(s), parts = [s.title, M.rav, M.line].filter(Boolean);
+  const M = exMeta(s), H = exDocHead(s.title, M.rav), parts = [H.title, H.rav, M.line].filter(Boolean);
   const sum = htmlToLines(cur.summary, o.shiur && o.tr).map(t => t.replace(/^## /, ''));
   if (sum.length) parts.push('', 'סיכום:', ...sum);
   if (n.length) parts.push('', 'הערות:', ...n.map(x => (x.t != null ? fmt(x.t) + ' – ' : '') + x.text));
@@ -275,6 +275,106 @@ const plain = (s, c) => {
   }
   return parts.filter((x, i, a) => x !== '' || a[i - 1] !== '').join('\n');
 };
+// Clean a shiur title for exported documents only (catalog titles in the app stay verbatim):
+// drop the shiur's own rabbi name where it appears as a credit (start, end, or its own segment).
+function exNameForms(rav) {
+  const core = String(rav || '').replace(/^(?:הרב|הרבנית|פרופ['׳]|ד["״'׳]ר)\s+/, '').trim();
+  if (!core) return null;
+  const vs = new Set([core]);
+  for (const v of [...vs]) {
+    vs.add(v.replace(/אייל/g, 'איל'));
+    if (/^איל\s/.test(v)) vs.add('אייל ' + v.slice(4));
+    vs.add(v.replace(/אמיתי/g, 'אמתי'));
+    vs.add(v.replace(/יוני/g, 'יונתן'));
+  }
+  const parts = core.split(/\s+/);
+  return { full: [...vs].filter(v => v.split(/\s+/).length >= 2 || parts.length < 2), sur: parts.length >= 2 ? parts[parts.length - 1] : '' };
+}
+const exEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+const EX_HON_PRE = '(?:(?:עם|מו["״]ר|מורנו|ראש הישיבה|מאת|מפי|הגאון)\\s+)*';
+const EX_TITLE_PRE = '(?:(?:הרב|הרבנית|פרופ[\'׳]?|ד["״\'׳]ר|דר)\\s+)*';
+const EX_HON_POST = '(?:\\s+(?:זצ["״]ל|שליט["״]א|ז["״]ל|הי["״]ו))*';
+const EX_SEP = '\\s*(?:[|｜/]{1,2}|[_•])\\s*|\\s+[-–—]\\s*|\\s*[-–—]\\s+|\\s{2,}';
+function exCredit(rav) {
+  const f = exNameForms(rav); if (!f || !f.full.length) return null;
+  const full = '(?:' + f.full.sort((a, b) => b.length - a.length).map(exEsc).join('|') + ')';
+  let c = EX_HON_PRE + EX_TITLE_PRE + full + EX_HON_POST;
+  if (f.sur) c += '|(?:(?:עם|מו["״]ר|ראש הישיבה)\\s+)?(?:הרב|הרבנית)\\s+' + exEsc(f.sur) + EX_HON_POST;
+  return '(?:' + c + ')';
+}
+function exCleanTitle(title, rav) {
+  const orig = String(title || '').replace(/\s+/g, ' ').trim();
+  const cred = exCredit(rav);
+  if (!cred || !orig) return orig;
+  if (new RegExp('^' + cred + '$').test(orig)) return orig;
+  const pieces = orig.split(new RegExp('(' + EX_SEP + ')'));
+  const segs = [], seps = [];
+  for (let i = 0; i < pieces.length; i++) (i % 2 ? seps : segs).push(pieces[i]);
+  const whole = new RegExp('^' + cred + '$');
+  const lead = new RegExp('^(?:#?\\d+\\s+)?' + cred + '(?=\\s*[:：]?\\s+\\S)');
+  const tail = new RegExp('(\\S)\\s+' + cred + '$');
+  const kept = segs.map((sg, i) => {
+    let s0 = sg.trim();
+    if (!s0) return null;
+    if (whole.test(s0)) return null;
+    const m = s0.match(lead);
+    if (m) {
+      const rest = s0.slice(m[0].length).replace(/^\\s*[:：]\\s*/, ' ').trim();
+      if (rest && !/^ו/.test(rest)) s0 = (/^#?\\d+\\s+/.test(m[0]) ? m[0].match(/^#?\\d+/)[0] + ' ' : '') + rest;
+    }
+    const t = s0.match(tail);
+    if (t) {
+      const before = s0.slice(0, t.index + 1).trim();
+      const prevWord = before.replace(/[,;:]+$/, '').trim().split(' ').pop();
+      // keep the name when it is part of the topic ("של הרב ...") or a joint credit ("X והרב ...")
+      if (!/^(?:של|עם|על|את|בין|כמו|אצל|מאת|מפי|ל|ב|שיעורו)$/.test(prevWord) && !/(?:^|\s)(?:VS\.?|נגד)$/i.test(before) && !/ו(?:הרב|הרבנית|פרופ['׳]?|ד["״]ר)?$/.test(before)) {
+        s0 = before.replace(/[\s,;:]+$/, '').trim();
+      }
+    }
+    return s0 || null;
+  });
+  if (kept.every((k, i) => k === segs[i].trim() || (!k && !segs[i].trim()))) return orig;
+  let out = '', prev = -1;
+  kept.forEach((k, i) => {
+    if (k == null) return;
+    if (prev < 0) out = k;
+    else {
+      const between = seps.slice(prev, i).join(' ');
+      let sep = /[|｜/]/.test(between) ? ' | ' : /–/.test(between) ? ' – ' : /—/.test(between) ? ' — ' : ' - ';
+      out += sep + k;
+    }
+    prev = i;
+  });
+  out = out.replace(/^[\s|｜\-–—]+|[\s|｜\-–—]+$/g, '').trim();
+  if (!out || (out.match(/[\u05d0-\u05ea]/g) || []).length < 3) return orig;
+  return out;
+}
+function exHasRav(title, rav) {
+  const cred = exCredit(rav); if (!cred) return false;
+  return new RegExp(cred).test(String(title || ''));
+}
+
+// Title block for exported documents: clean title; the rabbi line is dropped only if the title still names the rabbi.
+function exDocHead(title, rav) {
+  const t = exCleanTitle(title, rav);
+  return { title: t, rav: rav && !exHasRav(t, rav) ? rav : '' };
+}
+// Running header: full clean title (+ rabbi once). Only very long titles are shortened, and only at a separator or word boundary.
+function exShorten(t, max) {
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  let best = -1;
+  for (const sep of [' | ', ' - ', ' – ', ' — ']) best = Math.max(best, cut.lastIndexOf(sep));
+  if (best >= max * 0.45) return t.slice(0, best).trim() + '…';
+  const sp = cut.lastIndexOf(' ');
+  return (sp > 0 ? cut.slice(0, sp) : cut).replace(/[\s|\-–—,;:]+$/, '') + '…';
+}
+function exHeaderText(title, rav) {
+  const h = exDocHead(title, rav);
+  return [exShorten(h.title, 90), h.rav].filter(Boolean).join('  ·  ');
+}
+window.exDocHead = exDocHead;
+
 // ---------- professional export (Word / PDF): centered title block, RTL justified body, page numbers ----------
 const exDate = iso => iso ? new Date(iso).toLocaleDateString('he-IL', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Jerusalem' }) : '';
 const exDur = sec => { sec = +sec || 0; if (!sec) return ''; const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60); return h ? `${h}:${String(m).padStart(2, '0')} שע׳` : `${m} דק׳` };
@@ -309,8 +409,9 @@ async function exportDocx(s, c) {
   const H2 = text => P(text, { align: AlignmentType.START, bold: true, size: 29, color: ACC, before: 360, after: 160, keepNext: true, line: 300 });
   const H3 = text => P(text, { align: AlignmentType.START, bold: true, size: 27, color: ACC, before: 240, after: 120, keepNext: true, line: 300 });
   const C = AlignmentType.CENTER;
-  const kids = [P(s.title, { align: C, bold: true, size: 40, color: ACC, after: 120, line: 320 })];
-  if (M.rav) kids.push(P(M.rav, { align: C, size: 28, after: 80, line: 300 }));
+  const H = exDocHead(s.title, M.rav);
+  const kids = [P(H.title, { align: C, bold: true, size: 40, color: ACC, after: 120, line: 320 })];
+  if (H.rav) kids.push(P(H.rav, { align: C, size: 28, after: 80, line: 300 }));
   if (M.line) kids.push(P(M.line, { align: C, size: 21, color: MUTED, after: 60, line: 280 }));
   kids.push(P('', { rule: true, after: 360, line: 240 }));
   const sum = htmlToLines(cur.summary, o.shiur && o.tr);
@@ -335,7 +436,7 @@ async function exportDocx(s, c) {
     styles: { default: { document: { run: { font: FONT, size: 25, sizeComplexScript: 25, rightToLeft: true }, paragraph: { bidirectional: true } } } },
     sections: [{
       properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 1440, bottom: 1300, left: 1440, right: 1440, header: 600, footer: 600 } } },
-      headers: { default: new Header({ children: [small([s.title.length > 70 ? s.title.slice(0, 68) + '…' : s.title, M.rav].filter(Boolean).join('  ·  '))] }) },
+      headers: { default: new Header({ children: [small(exHeaderText(s.title, M.rav))] }) },
       footers: { default: new Footer({ children: [new Paragraph({ bidirectional: true, alignment: C, children: [
         run('עמוד ', { size: 18, color: MUTED }), new TextRun({ children: [PageNumber.CURRENT], size: 18, color: MUTED, font: FONT }),
         run(' מתוך ', { size: 18, color: MUTED }), new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 18, color: MUTED, font: FONT }),
@@ -373,7 +474,7 @@ blockquote{margin:.8em 2.2em;padding:.2em 1em;border-inline-start:3px solid #c9c
 footer{margin-top:36px;padding-top:8px;border-top:1px solid #e5e1d6;text-align:center;font-size:9pt;color:#6b7280}
 @media print{body{margin:0;max-width:none;padding:0}}
 </style></head><body>
-<header><h1>${esc(s.title)}</h1>${M.rav ? `<p class="rav">${esc(M.rav)}</p>` : ''}${M.line ? `<p class="meta">${esc(M.line)}</p>` : ''}</header>
+<header><h1>${esc(exDocHead(s.title, M.rav).title)}</h1>${exDocHead(s.title, M.rav).rav ? `<p class="rav">${esc(M.rav)}</p>` : ''}${M.line ? `<p class="meta">${esc(M.line)}</p>` : ''}</header>
 ${sumHtml}${notesHtml}${trHead}${trHtml}
 <footer>${esc(M.made)}</footer>
 <script>onload=()=>{(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>setTimeout(print,150))}<\/script></body></html>`); w.document.close();

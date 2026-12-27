@@ -1,4 +1,4 @@
-const V='shiurim-v69', SHELL=['./','index.html','style.css?v=69','app.js?v=69','sources.js?v=69','study.js?v=69','sheet.js?v=69','config.js?v=69','sync.js?v=69','personal.js?v=69','manifest.webmanifest','icons/icon.svg'];
+const V='shiurim-v70', SHELL=['./','index.html','style.css?v=70','app.js?v=70','sources.js?v=70','study.js?v=70','sheet.js?v=70','config.js?v=70','sync.js?v=70','personal.js?v=70','manifest.webmanifest','icons/icon.svg'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL.map(u=>new Request(u,{cache:'reload'})))));self.skipWaiting()});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==V).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{

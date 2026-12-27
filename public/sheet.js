@@ -105,11 +105,14 @@ const sect = (cols, cont) => `<w:sectPr>${cont ? '' : '<w:footerReference w:type
 async function build(sh, prog) {
   const items = sh.items; const texts = [];
   for (let i = 0; i < items.length; i += 3) { (await Promise.all(items.slice(i, i + 3).map(textOf))).forEach(t => texts.push(t)); prog && prog(Math.min(i + 3, items.length), items.length) }
-  const title = (sh.title || S.s.title || 'דף מקורות').trim();
   const rav = (window.DBravName ? window.DBravName(S.s.rav) : '') || '';
+  // exported sheet: drop the shiur's own rabbi credit from the title (it is printed right below), never change the saved title
+  const rawTitle = (sh.title || S.s.title || 'דף מקורות').trim();
+  const HD = window.exDocHead ? window.exDocHead(rawTitle, rav) : { title: rawTitle, rav };
+  const title = HD.title || rawTitle;
   const cols = sh.cols ? 2 : 1;
   let body = para(run(title, { b: 1, sz: 36 }), { jc: 'center', after: 40 });
-  body += para(run('דף מקורות' + (rav ? ' · בעקבות שיעורו של ' + rav : ''), { sz: 20, color: '595959' }), { jc: 'center', after: 200, bdr: 1, sect: cols > 1 ? sect(1, false).replace('<w:footerReference w:type="default" r:id="rIdF"/>', '<w:footerReference w:type="default" r:id="rIdF"/>') : '' });
+  body += para(run('דף מקורות' + (HD.rav ? ' · בעקבות שיעורו של ' + HD.rav : ''), { sz: 20, color: '595959' }), { jc: 'center', after: 200, bdr: 1, sect: cols > 1 ? sect(1, false).replace('<w:footerReference w:type="default" r:id="rIdF"/>', '<w:footerReference w:type="default" r:id="rIdF"/>') : '' });
   items.forEach((it, i) => {
     body += para(run(RLM + hebNum(i + 1) + '.' + RLM + ' ', { b: 1, sz: 24 }) + run(it.head, { b: 1, sz: 24 }) + run(RLM), { keep: 1, before: 160, after: 40, jc: 'start' }); // logical start = right side in RTL (jc 'right' lands on the left in LibreOffice/some viewers)
     const t = texts[i] || '';
