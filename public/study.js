@@ -217,7 +217,7 @@ function showEditedTr() { // show the corrected transcript (if any) in the trans
     t.querySelector('a').onclick = () => { orig.hidden = !orig.hidden; ed.hidden = !orig.hidden; t.querySelector('a').textContent = orig.hidden ? 'הצג מקור' : 'הצג מתוקן' } }
   ed.innerHTML = timed(cur.trEdit);
 }
-function htmlToLines(h, stripTs) { const d = document.createElement('div'); d.innerHTML = h || ''; const out = []; d.querySelectorAll('h2,h3,p,li,blockquote,div').forEach(e => { if (e.tagName === 'DIV' && e.querySelector('h2,h3,p,li,blockquote,div')) return; const t = e.textContent.trim(); if (t) out.push((e.tagName === 'LI' ? '• ' : '') + t) }); if (!out.length && d.textContent.trim()) out.push(d.textContent.trim()); return stripTs ? out.map(x => x.replace(TSRE, '').trim()).filter(Boolean) : out }
+function htmlToLines(h, stripTs) { const d = document.createElement('div'); d.innerHTML = h || ''; const out = []; d.querySelectorAll('h2,h3,p,li,blockquote,div').forEach(e => { if (e.tagName === 'DIV' && e.querySelector('h2,h3,p,li,blockquote,div')) return; const t = e.textContent.trim(); if (t) out.push((/^H[1-4]$/.test(e.tagName) ? '## ' : '') + (e.tagName === 'LI' ? '• ' : '') + t) }); if (!out.length && d.textContent.trim()) out.push(d.textContent.trim()); return stripTs ? out.map(x => x.replace(TSRE, '').trim()).filter(Boolean) : out }
 const download = f => { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000) };
 const safeName = t => t.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60) || 'shiur';
 const expOpt = () => ({
@@ -263,7 +263,7 @@ const mdPlain = t => String(t || '').replace(/\*\*(.+?)\*\*/g, '$1');
 const plain = (s, c) => {
   const o = expOpt(), n = (cur.notes || []).slice().sort((a, b) => (a.t ?? 1e9) - (b.t ?? 1e9));
   const M = exMeta(s), parts = [s.title, M.rav, M.line].filter(Boolean);
-  const sum = htmlToLines(cur.summary, o.shiur && o.tr);
+  const sum = htmlToLines(cur.summary, o.shiur && o.tr).map(t => t.replace(/^## /, ''));
   if (sum.length) parts.push('', 'סיכום:', ...sum);
   if (n.length) parts.push('', 'הערות:', ...n.map(x => (x.t != null ? fmt(x.t) + ' – ' : '') + x.text));
   if (o.tr) {
@@ -304,14 +304,17 @@ async function exportDocx(s, c) {
     indent: opt.quote ? { start: 567, end: 567 } : (opt.first ? { firstLine: 0 } : undefined),
     border: opt.rule ? { bottom: { style: BorderStyle.SINGLE, size: 8, color: 'C9C1A8', space: 8 } } : (opt.quote ? { right: { style: BorderStyle.SINGLE, size: 12, color: 'C9C1A8', space: 10 } } : undefined),
     keepNext: !!opt.keepNext, children: runs(text, opt) });
-  const H2 = text => P(text, { align: AlignmentType.RIGHT, bold: true, size: 29, color: ACC, before: 360, after: 160, keepNext: true, line: 300 });
+  // In an RTL (bidi) paragraph Word/LibreOffice treat 'right' as the logical end, so jc=right lands on the LEFT.
+  // Logical 'start' is the right side in RTL (same fix as the source sheet, v62).
+  const H2 = text => P(text, { align: AlignmentType.START, bold: true, size: 29, color: ACC, before: 360, after: 160, keepNext: true, line: 300 });
+  const H3 = text => P(text, { align: AlignmentType.START, bold: true, size: 27, color: ACC, before: 240, after: 120, keepNext: true, line: 300 });
   const C = AlignmentType.CENTER;
   const kids = [P(s.title, { align: C, bold: true, size: 40, color: ACC, after: 120, line: 320 })];
   if (M.rav) kids.push(P(M.rav, { align: C, size: 28, after: 80, line: 300 }));
   if (M.line) kids.push(P(M.line, { align: C, size: 21, color: MUTED, after: 60, line: 280 }));
   kids.push(P('', { rule: true, after: 360, line: 240 }));
   const sum = htmlToLines(cur.summary, o.shiur && o.tr);
-  if (sum.length) { kids.push(H2('סיכום')); sum.forEach(t => kids.push(P(t))) }
+  if (sum.length) { kids.push(H2('סיכום')); sum.forEach(t => /^## /.test(t) ? kids.push(H3(t.slice(3))) : kids.push(P(t))) }
   const n = (cur.notes || []).slice().sort((a, b) => (a.t ?? 1e9) - (b.t ?? 1e9));
   if (n.length) { kids.push(H2('הערות')); n.forEach(x => kids.push(new Paragraph({ bidirectional: true, alignment: AlignmentType.BOTH, spacing: { after: 120, line: 340 },
     children: [...(x.t != null ? [run(fmt(x.t) + '   ', { color: ACC, bold: true, size: 22 })] : []), ...runs(x.text)] }))) }
@@ -351,7 +354,7 @@ function printPdf(s, c) {
   const sum = htmlToLines(cur.summary, o.shiur && o.tr);
   const lines = o.tr ? trLines(c) : [];
   const md = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
-  const sumHtml = sum.length ? '<h2>סיכום</h2>' + sum.map(t => `<p>${md(t)}</p>`).join('') : '';
+  const sumHtml = sum.length ? '<h2>סיכום</h2>' + sum.map(t => /^## /.test(t) ? `<h3>${md(t.slice(3))}</h3>` : `<p>${md(t)}</p>`).join('') : '';
   const notesHtml = n.length ? '<h2>הערות</h2>' + n.map(x => `<p>${x.t != null ? `<span class="t">${fmt(x.t)}</span>` : ''}${esc(x.text)}</p>`).join('') : '';
   const trHead = lines.length && (!o.shiur || sum.length || n.length) ? `<h2>${o.shiur ? 'השיעור' : 'תמלול'}</h2>` : '';
   const trHtml = lines.map(x => x.heading ? `<h2>${md(x.text)}</h2>` : x.quote ? `<blockquote>${md(x.text)}</blockquote>` : `<p>${o.shiur ? '' : `<span class="t">${fmt(x.s)}</span>`}${md(x.text)}</p>`).join('');

@@ -127,6 +127,7 @@ async function req(url, opt = {}) {
   return r;
 }
 // every answer is checked like the worker's quality(): Arabic letters, unformatted text, loops, truncation -> next model
+const MIN_HE_PER_MIN = 250;
 const AR = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
 function quality(out, span) {
   const tr = split3(out)[0], he = (tr.match(/[א-ת]/g) || []).length, bad = [];
@@ -136,7 +137,7 @@ function quality(out, span) {
   if ((tr.match(/[.,?!:;]/g) || []).length * 1000 < he * 4 || Math.max(...paras.map(p => p.length)) > 4000) bad.push('unformatted');
   const long = paras.filter(p => p.length > 25).map(p => p.replace(/^\[?[\d:]+\]?\s*/, ''));
   if (long.length && long.length - new Set(long).size >= Math.max(3, Math.floor(long.length / 10))) bad.push('loop');
-  if (span > 300 && he / (span / 60) < 200) bad.push('short');
+  if (span > 180 && he / (span / 60) < MIN_HE_PER_MIN) bad.push('short');   // full verbatim shiurim: ~310-600 Hebrew letters/min; summarized parts: ~130-220
   return bad;
 }
 async function generate(part, ref, onStep, span = 0) {
@@ -146,14 +147,16 @@ async function generate(part, ref, onStep, span = 0) {
     onStep && onStep(m);
     const body = { contents: [{ parts: [part, { text: txt }] }], generationConfig: { temperature: 0, maxOutputTokens: 65536 } };
     if (search) body.tools = [{ google_search: {} }];
-    let t = '';
+    let t = '', fr = '';
     try {
       const j = await (await req(`${API}/v1beta/models/${m}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
-      const out = ((j.candidates || [])[0] || {}).content; t = out ? out.parts.filter(p => !p.thought).map(p => p.text || '').join('') : '';
+      const cand = (j.candidates || [])[0] || {}; const out = cand.content; t = out ? out.parts.filter(p => !p.thought).map(p => p.text || '').join('') : '';
+      fr = cand.finishReason || '';
     } catch (e) { if (e.status === 400 && /API key/i.test(e.message)) throw new Error('מפתח Gemini לא תקין'); if (e.status === 403) throw new Error('המפתח חסום לשימוש הזה (403)'); errs.push(m + ':' + (e.status || 'net')); continue }
     const bad = t.trim() ? quality(t, span) : ['empty'];
+    if (fr && fr !== 'STOP' && bad[0] !== 'empty') bad.push('truncated');   // MAX_TOKENS or other early stop
     if (bad[0] === 'empty') { errs.push(m + ':empty'); continue }
-    if (!bad.length) return { text: t, model: m + (search ? ' +search' : '') };
+    if (!bad.length) return { text: t, model: m + (search ? ' +search' : ''), bad: [] };
     errs.push(m + ':' + bad.join('/')); cands.push({ bad, text: t, model: m + (search ? ' +search' : '') });
   }
   if (cands.length) { const W = { arabic: 1, short: 3, unformatted: 4, loop: 5 }, sc = c => c.bad.reduce((a, b) => a + (W[b] || 2), 0);
@@ -177,31 +180,54 @@ async function fetchAudio(urls) {
   for (const u of urls) { try { const r = await fetch(u, { mode: 'cors' }); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.blob() } catch (e) { last = e } }
   throw new Cors('שרת השמע של השיעור לא מאפשר הורדה ישירה מהדפדפן (CORS). ' + (last ? '(' + last.message + ')' : ''));
 }
-const CHUNK_SEC = 40 * 60;
+const CHUNK_SEC = 12 * 60;   // 12-minute parts: on long (40-60 min) inputs Gemini tends to stop early or compress the second half
+const MIN_PART = 5 * 60;     // a part that still comes back short/truncated is split in half, down to ~5 minutes
+const incomplete = res => !!res && (res.bad || []).some(b => b === 'short' || b === 'truncated');
+const blobDur = blob => new Promise(ok => { try { const a = document.createElement('audio'); const u = URL.createObjectURL(blob);
+  const done = d => { URL.revokeObjectURL(u); ok(isFinite(d) ? d : 0) };
+  a.preload = 'metadata'; a.onloadedmetadata = () => done(a.duration); a.onerror = () => done(0); setTimeout(() => done(0), 8000); a.src = u } catch { ok(0) } });
 async function transcribe(s, onStep) {
   if (!key()) throw new Error('אין מפתח Gemini אישי');
   const c = await fetch('data/content/' + s.c + '.json').then(r => r.json()).catch(() => ({}));
   const ref = s.title + '\n' + (c.html || c.excerpt || '').replace(/<[^>]+>/g, ' ');
-  const t0 = Date.now(); let segs = [], src = [], st = [], used = '';
-  const add = (res, off, span) => { const [tr, a, b] = split3(res.text); segs = segs.concat(parse(tr, off, span)); src = src.concat(a); st = st.concat(b); used = res.model };
+  const t0 = Date.now(); let segs = [], src = [], st = [], used = '', partial = false;
+  const add = (res, off, span) => { const [tr, a, b] = split3(res.text); segs = segs.concat(parse(tr, off, span)); src = src.concat(a); st = st.concat(b); used = res.model; if (incomplete(res)) partial = true };
+  const partsOf = dur => { const out = []; if (!(dur > CHUNK_SEC * 1.25)) return [[0, dur || 0]];
+    for (let off = 0; off < dur; off += CHUNK_SEC) out.push([off, Math.min(CHUNK_SEC, dur - off)]); return out.filter(x => x[1] >= 1) };
   if (s.youtube && !s.audio.length) {
-    onStep('שולח את קישור היוטיוב ל־Gemini…');
-    add(await generate({ file_data: { file_uri: 'https://www.youtube.com/watch?v=' + s.youtube } }, ref, m => onStep('מתמלל עם ' + m + '…'), s.duration || 0), 0, s.duration || 0);
+    const dur = s.duration || 0, parts = partsOf(dur);
+    // long videos: each part is a time clip of the YouTube video (videoMetadata offsets)
+    const clip = async (off, ln, depth, label) => {
+      onStep(`שולח ל־Gemini${label}…`);
+      const fd = { file_data: { file_uri: 'https://www.youtube.com/watch?v=' + s.youtube } };
+      if (parts.length > 1 || depth) fd.videoMetadata = { startOffset: Math.floor(off) + 's', endOffset: Math.round(off + ln) + 's' };
+      const res = await generate(fd, ref, m => onStep(`מתמלל${label} עם ${m}…`), ln);
+      if (incomplete(res) && ln > MIN_PART * 1.5 && depth < 2) { const h = ln / 2; return (await clip(off, h, depth + 1, label)).concat(await clip(off + h, ln - h, depth + 1, label)) }
+      return [[res, off, ln]];
+    };
+    for (let i = 0; i < parts.length; i++) for (const [res, off, ln] of await clip(parts[i][0], parts[i][1], 0, parts.length > 1 ? ` (חלק ${i + 1}/${parts.length})` : '')) add(res, off, ln);
   } else {
     onStep('מוריד את קובץ השמע…');
     const blob = await fetchAudio(s.audio), mime = blob.type && blob.type.startsWith('audio') ? blob.type : 'audio/mpeg';
-    const dur = s.duration || 0, n = dur > CHUNK_SEC * 1.5 ? Math.ceil(dur / CHUNK_SEC) : 1;   // long mp3: byte-slice into ~40-min parts
-    for (let i = 0; i < n; i++) {
-      const part = n === 1 ? blob : blob.slice(Math.floor(blob.size * i / n), Math.floor(blob.size * (i + 1) / n), mime);
-      onStep(`מעלה ל־Gemini${n > 1 ? ` (חלק ${i + 1}/${n})` : ''}…`);
-      const f = await upload(part, mime);
-      try { add(await generate({ file_data: { mime_type: f.mimeType, file_uri: f.uri } }, ref, m => onStep(`מתמלל${n > 1 ? ` חלק ${i + 1}/${n}` : ''} עם ${m}…`), n === 1 ? dur : dur / n), n === 1 ? 0 : dur * i / n, n === 1 ? dur : dur / n) }
+    const dur = s.duration || await blobDur(blob), n = dur > CHUNK_SEC * 1.25 ? Math.ceil(dur / CHUNK_SEC) : 1;   // long mp3: byte-slice into ~12-min parts
+    const piece = (a, b) => (a === 0 && b === 1) ? blob : blob.slice(Math.floor(blob.size * a), Math.floor(blob.size * b), mime);
+    const one = async (a, b, off, ln, depth, label) => {
+      onStep(`מעלה ל־Gemini${label}…`);
+      const f = await upload(piece(a, b), mime); let res;
+      try { res = await generate({ file_data: { mime_type: f.mimeType, file_uri: f.uri } }, ref, m => onStep(`מתמלל${label} עם ${m}…`), ln) }
       finally { delFile(f) }
+      if (incomplete(res) && ln > MIN_PART * 1.5 && depth < 2) { const mid = (a + b) / 2; return (await one(a, mid, off, ln / 2, depth + 1, label)).concat(await one(mid, b, off + ln / 2, ln / 2, depth + 1, label)) }
+      return [[res, off, ln]];
+    };
+    for (let i = 0; i < n; i++) {
+      const label = n > 1 ? ` (חלק ${i + 1}/${n})` : '';
+      for (const [res, off, ln] of await one(i / n, (i + 1) / n, n === 1 ? 0 : dur * i / n, n === 1 ? dur : dur / n, 0, label)) add(res, off, ln);
     }
   }
   if (!segs.length) throw new Error('Gemini החזיר תשובה ריקה');
   segs = trClean.segs(segs);   // quick cleanup pass: stutters, filler sounds, needless repetition
   const rec = { uid: s.uid, segments: segs, sources: src, stories: st, model: used, at: Date.now(), seconds: Math.round((Date.now() - t0) / 1000) };
+  if (partial) rec.partial = true;
   await put2(rec); return rec;
 }
 // ---------- AI transcript editing -> organized shiur (uses user's free Gemini key) ----------
@@ -240,21 +266,27 @@ function chunkTranscript(segments) {
   return chunks;
 }
 
-function buildEditPrompt(title, chunk, idx, total) {
+function buildEditPrompt(title, chunk, idx, total, prevTail, strict) {
   const partNote = total > 1
     ? `\nזהו חלק ${idx + 1} מתוך ${total} של השיעור — החזר רק את הטקסט הערוך של חלק זה, בלי כותרת ראשית ובלי משפטי פתיחה או סיום מלאכותיים.`
     : '';
-  return `אתה עורך לשוני של שיעורי תורה בעברית.
-המשימה שלך: לערוך את התמלול הבא כך שייצא כמו שיעור כתוב מסודר, קריא וטבעי — בלי לסכם ובלי להשמיט תוכן.
+  const ctxNote = prevTail
+    ? `\n\nהקשר בלבד — סוף החלק הקודם (אל תעתיק אותו ואל תחזור עליו בפלט; הוא נועד רק לרצף ולכותרות):\n"""\n${prevTail}\n"""`
+    : '';
+  const strictNote = strict
+    ? '\n\nשים לב: הפלט הקודם קוצר מדי — החזר את כל הטקסט המלא בלי לסכם ובלי להשמיט דבר. כל משפט של המרצה חייב להופיע.'
+    : '';
+  return `אתה עורך לשון של שיעורי תורה בעברית.
+המשימה שלך היא עריכת לשון ועימוד בלבד של התמלול הבא, כך שייצא כמו שיעור כתוב מסודר, קריא וטבעי. זו אינה משימת סיכום.
 
 כללים מחייבים:
-1. שמור על כל תוכן השיעור במלואו: אין לסכם, אין לקצר, ואין להשמיט אף רעיון, הסבר, שאלה, תשובה, סיפור, דוגמה או מקור תורני.
-2. שמור על רוב המילים של הרב ועל סגנון הדיבור והקול האישי שלו. אל תשכתב לשפה אחרת — רק סדר ועדן מעט את התחביר המדובר לעברית כתובה נקייה.
-3. מחק מילות מילוי ודיבור לא קשורות ("אה", "אממ", "אהה", "כאילו" כמילת מילוי וכדומה), גמגומים, התחלות משפט שנקטעו, ומילים או ביטויים שהמרצה חזר עליהם בטעות (שמור חזרות מכוונות של הדגשה או פסוקים).
+1. עריכה בלבד, לא סיכום: אסור לסכם, אסור לקצר, ואסור להשמיט אף רעיון, נושא, הסבר, שאלה, תשובה, סיפור, דוגמה, מקור או ציטוט. כל נושא שמופיע בתמלול חייב להופיע בעריכה, באותו סדר.
+2. שמור על כ־85%–100% מהתוכן ועל המילים של הרב ועל סגנון הדיבור והקול האישי שלו. אל תשכתב לשפה אחרת ואל תחליף הסבר במשפט מסכם. מותר רק לסדר מעט את התחביר המדובר לעברית כתובה נקייה.
+3. מחק רק מילות מילוי ("אה", "אממ", "אהה", "כאילו" כמילת מילוי וכדומה), גמגומים, התחלות משפט שנקטעו, ומילים או ביטויים שהמרצה חזר עליהם בטעות מיד (שמור חזרות מכוונות של הדגשה או פסוקים).
 4. הוסף פיסוק תקני וסדר לפסקאות ברורות ונעימות לקריאה.
-5. רק כשיש מעבר נושא מובהק, הוסף כותרת משנה קצרה בשורה נפרדת בפורמט: ## כותרת קצרה
-6. אם יש ציטוט ארוך של פסוק או מאמר חז"ל בשורה נפרדת, אפשר לסמן אותו ב־> בתחילת השורה.
-7. החזר אך ורק את הטקסט הערוך באותיות עבריות בלבד (ללא אותיות ערביות). בלי הקדמה, בלי סיום, בלי הערות עריכה (אל תכתוב "להלן השיעור הערוך" וכדומה) ובלי חותמות זמן.${partNote}
+5. רק כשיש מעבר נושא מובהק, הוסף כותרת משנה קצרה בשורה נפרדת בפורמט: ## כותרת קצרה — בלי למחוק את הטקסט שמתחתיה.
+6. אם יש ציטוט של פסוק או מאמר חז"ל בשורה נפרדת, אפשר לסמן אותו ב־> בתחילת השורה.
+7. החזר אך ורק את הטקסט הערוך באותיות עבריות בלבד (ללא אותיות ערביות). בלי הקדמה, בלי סיום, בלי הערות עריכה (אל תכתוב "להלן השיעור הערוך" וכדומה) ובלי חותמות זמן.${partNote}${strictNote}${ctxNote}
 
 שם השיעור: ${title || ''}
 
@@ -262,6 +294,7 @@ function buildEditPrompt(title, chunk, idx, total) {
 ${chunk}`;
 }
 
+const words = t => String(t || '').replace(/[#>*_`]/g, ' ').split(/\s+/).filter(Boolean).length;
 function editQuality(out, inChunk) {
   const he = (out.match(/[א-ת]/g) || []).length, inHe = (inChunk.match(/[א-ת]/g) || []).length, bad = [];
   if (!he) return ['empty'];
@@ -270,22 +303,26 @@ function editQuality(out, inChunk) {
   if ((out.match(/[.,?!:;]/g) || []).length * 1000 < he * 4 || Math.max(...paras.map(p => p.length)) > 4000) bad.push('unformatted');
   const long = paras.filter(p => p.length > 25);
   if (long.length && long.length - new Set(long).size >= Math.max(3, Math.floor(long.length / 10))) bad.push('loop');
-  if (inHe >= 300 && he < inHe * 0.5) bad.push('short');
+  const wi = words(inChunk), wo = words(out);
+  if (wi >= 40 && wo < wi * 0.65) bad.push('short');          // copy-editing keeps ~85-100% of the words; < 65% = summarized / topics dropped
+  else if (inHe >= 300 && he < inHe * 0.65) bad.push('short');
   if (inHe >= 300 && he > inHe * 1.45) bad.push('bloated');
   return bad;
 }
 
-async function generateEditChunk(title, chunk, idx, total, onModel) {
-  const txt = buildEditPrompt(title, chunk, idx, total), errs = [], cands = [];
+async function generateEditChunk(title, chunk, idx, total, prevTail, onModel, strict) {
+  const txt = buildEditPrompt(title, chunk, idx, total, prevTail, strict), errs = [], cands = [];
   const uniqModels = [...new Set((await models()).map(([m]) => m))];
   for (const m of uniqModels) {
     if (cands.length >= 3) break;
     onModel && onModel(m);
     const body = { contents: [{ parts: [{ text: txt }] }], generationConfig: { temperature: 0.1, maxOutputTokens: 65536 } };
-    let t = '';
+    let t = '', fr = '';
     try {
       const j = await (await req(`${API}/v1beta/models/${m}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
-      const out = ((j.candidates || [])[0] || {}).content;
+      const cand = (j.candidates || [])[0] || {};
+      const out = cand.content;
+      fr = cand.finishReason || '';
       t = out ? out.parts.filter(p => !p.thought).map(p => p.text || '').join('') : '';
     } catch (e) {
       if (e.status === 400 && /API key/i.test(e.message)) throw new Error('מפתח Gemini לא תקין');
@@ -293,19 +330,27 @@ async function generateEditChunk(title, chunk, idx, total, onModel) {
       errs.push(m + ':' + (e.status || 'net')); continue;
     }
     const bad = t.trim() ? editQuality(t, chunk) : ['empty'];
+    if (fr && fr !== 'STOP' && bad[0] !== 'empty') bad.push('truncated');
     if (bad[0] === 'empty') { errs.push(m + ':empty'); continue }
-    if (!bad.length) return { text: t, model: m };
+    if (!bad.length) return { text: t, model: m, bad: [] };
     errs.push(m + ':' + bad.join('/')); cands.push({ bad, text: t, model: m });
   }
   if (cands.length) {
-    const W = { arabic: 1, bloated: 2, short: 4, unformatted: 4, loop: 5 };
+    const W = { arabic: 1, bloated: 2, short: 4, truncated: 4, unformatted: 4, loop: 5 };
     const sc = c => c.bad.reduce((a, b) => a + (W[b] || 2), 0);
-    return cands.sort((a, b) => sc(a) - sc(b))[0];
+    // prefer the fullest answer among the candidates when any of them was shortened
+    const sorted = cands.sort((a, b) => sc(a) - sc(b) || words(b.text) - words(a.text));
+    return sorted[0];
   }
   if (errs.every(e => /:(429|503|500|404|net|empty)$/.test(e))) throw new Busy('כל המודלים החינמיים של Gemini עמוסים או שהמכסה היומית נגמרה. נסו שוב מאוחר יותר.');
   throw new Error('Gemini: ' + errs.join(', '));
 }
-
+const editBad = r => (r.bad || []).some(b => b === 'short' || b === 'truncated');
+const tailSentences = text => { const ss = String(text || '').replace(/\s+/g, ' ').trim().split(/(?<=[.?!…])\s+/).filter(Boolean); return ss.slice(-2).join(' ') };
+// a chunk that stayed summarized after retries: keep the original wording (light paragraph formatting only) instead of a summary
+function verbatimHtml(chunk) {
+  return chunk.split(/\n\s*\n|\n/).map(p => p.trim()).filter(Boolean).map(p => /^>/.test(p) ? `<blockquote>${escH(p.replace(/^>\s*/, ''))}</blockquote>` : `<p>${escH(p)}</p>`).join('');
+}
 function editMdToHtml(text) {
   const out = [];
   const lines = String(text || '').replace(/\r/g, '').split(/\n+/);
@@ -336,21 +381,28 @@ async function editTranscript(s, segments, onStep) {
   if (!key()) throw new Error('אין מפתח Gemini אישי');
   const chunks = chunkTranscript(segments);
   if (!chunks.length) throw new Error('אין טקסט תמלול לעריכה');
-  const t0 = Date.now(), htmlParts = []; let used = '';
+  const t0 = Date.now(), htmlParts = []; let used = '', shortened = 0;
   for (let i = 0; i < chunks.length; i++) {
     const prefix = chunks.length > 1 ? `עורך לשיעור מסודר… חלק ${i + 1} מתוך ${chunks.length}` : 'עורך לשיעור מסודר…';
     onStep && onStep(prefix);
-    const res = await generateEditChunk(s.title, chunks[i], i, chunks.length, m => onStep && onStep(`${prefix} (${m})`));
+    const prevTail = i ? tailSentences(chunks[i - 1]) : '';
+    let res = await generateEditChunk(s.title, chunks[i], i, chunks.length, prevTail, m => onStep && onStep(`${prefix} (${m})`), false);
+    if (editBad(res)) {   // summarized or cut off: retry this chunk once with a stricter instruction
+      onStep && onStep(`${prefix} — בודק שהעריכה מלאה…`);
+      const again = await generateEditChunk(s.title, chunks[i], i, chunks.length, prevTail, m => onStep && onStep(`${prefix} (${m})`), true);
+      if (!editBad(again) || words(again.text) > words(res.text)) res = again;
+    }
     used = res.model;
+    if (editBad(res) && words(res.text) < words(chunks[i]) * 0.65) {   // still shortened: keep the original text of this part, never a summary
+      shortened++; htmlParts.push(verbatimHtml(chunks[i])); continue;
+    }
     const h = editMdToHtml(res.text);
     if (h) htmlParts.push(h);
   }
   const html = htmlParts.join('');
   if (!html) throw new Error('Gemini החזיר תשובה ריקה');
-  return { html, model: used, chunks: chunks.length, seconds: Math.round((Date.now() - t0) / 1000) };
+  return { html, model: used, chunks: chunks.length, shortened, seconds: Math.round((Date.now() - t0) / 1000) };
 }
-
-// ---------- settings UI (on the "הערות" page, next to Drive sync) ----------
 function keyBox() {
   const el = document.createElement('div'); el.className = 'card syncbox'; el.id = 'gemKeyBox';
   const fill = () => { const k = key();

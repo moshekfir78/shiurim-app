@@ -72,7 +72,9 @@ def clean(t):
 GEM_ENV = os.path.expanduser("~/.secrets/gemini.env")
 GEM_API = "https://generativelanguage.googleapis.com"
 GEM_PREF = ["gemini-3.1-pro", "gemini-3.1-pro-preview", "gemini-3-pro", "gemini-3-pro-preview", "gemini-2.5-pro", "gemini-3-flash", "gemini-2.5-flash"]
-CHUNK = 40 * 60                 # split audio into 40-minute chunks
+CHUNK = 12 * 60                 # split audio into 12-minute chunks: on 40-minute chunks Gemini tends to stop early / compress
+MIN_CHUNK = 5 * 60              # a chunk that still comes back short/truncated is split in half, down to this length
+MIN_HE_PER_MIN = 250            # completeness: Hebrew letters per audio minute (full verbatim shiurim: ~310-600; summarized parts: ~130-220)
 PROMPT_FILE = os.path.join(ROOT, "prompts", "transcribe_he.txt")   # the user's AI Studio prompt, verbatim
 def build_prompt(ref, speakers=False):
     t = open(PROMPT_FILE, encoding="utf-8").read()
@@ -80,7 +82,9 @@ def build_prompt(ref, speakers=False):
     sec = [l for l in t[i:j].splitlines() if ("אם נדרש" in l) == speakers and "תגיות" in l][0]
     t = t[:i] + "7. זיהוי דוברים:\n" + sec.split(":", 1)[1].strip().strip('"') + "\n\n" + t[j:]
     return HE_RULE + t.replace("{language}", "עברית").replace("{referenceText}", ref)
-HE_RULE = """כלל עליון: ההקלטה היא בעברית. כתוב את כל התמלול באותיות עבריות בלבד. אסור בהחלט להשתמש באותיות ערביות או בכתב אחר, גם לא באות בודדת בתוך מילה. מילים בארמית, ביידיש או בערבית שנאמרו כותבים באותיות עבריות. אל תנחש ואל תמציא: מה שלא נשמע ברור, כתוב כפי שהוא נשמע בעברית. התמלול חייב להיות מפוסק ומחולק לפסקאות.
+HE_RULE = """כלל עליון: תמלול מלא מהשנייה הראשונה ועד השנייה האחרונה. תמלל מילה במילה את כל מה שנאמר בקטע שקיבלת, מתחילתו ועד סופו. אסור לסכם, אסור לקצר, אסור לדלג על קטעים, אסור לדחוס את החלק השני של הקטע ואסור לעצור לפני סוף ההקלטה. אם הקטע ארוך, המשך לתמלל עד סופו.
+
+כלל עליון: ההקלטה היא בעברית. כתוב את כל התמלול באותיות עבריות בלבד. אסור בהחלט להשתמש באותיות ערביות או בכתב אחר, גם לא באות בודדת בתוך מילה. מילים בארמית, ביידיש או בערבית שנאמרו כותבים באותיות עבריות. אל תנחש ואל תמציא: מה שלא נשמע ברור, כתוב כפי שהוא נשמע בעברית. התמלול חייב להיות מפוסק ומחולק לפסקאות.
 
 """
 def gem_key():
@@ -117,8 +121,8 @@ def quality(out, span=0, src_chars=0):
     if len(re.findall(r"[.,?!:;]", tr)) * 1000 < he * 4 or max(len(p) for p in paras) > 4000: bad.append("unformatted")
     long = [re.sub(r"^\[?[\d:]+\]?\s*", "", p) for p in paras if len(p) > 25]
     if long and len(long) - len(set(long)) >= max(3, len(long) // 10): bad.append("loop")
-    if span > 300 and he / (span / 60) < 200: bad.append("short")
-    if src_chars > 2000 and he < src_chars * 0.55: bad.append("short")
+    if span > 180 and he / (span / 60) < MIN_HE_PER_MIN: bad.append("short")
+    if src_chars > 2000 and he < src_chars * 0.75: bad.append("short")   # formatting keeps the words: losing >25% = summarized
     return bad
 GEM_USED = []                   # models that produced the current shiur (all chunks)
 MAX_GOOD_TRIES = 3              # answers checked per chunk before settling for the best one (protects the free quota)
@@ -127,7 +131,7 @@ def gem_generate(key, part, ctx="", pre="", span=0, src_chars=0):
     letters, unformatted, loop, truncated) moves on to the next model. Busy if all fail on quota/overload."""
     global _gem_model
     txt = pre + build_prompt(ctx[:8000])
-    errs = []; cands = []
+    errs = []; cands = []; gem_generate.bad = []
     for m, search in GEM_CASCADE:
         if len(cands) >= MAX_GOOD_TRIES: break
         body = {"contents": [{"parts": [part, {"text": txt}]}], "generationConfig": {"temperature": 0, "maxOutputTokens": 65536}}
@@ -135,23 +139,28 @@ def gem_generate(key, part, ctx="", pre="", span=0, src_chars=0):
         try:
             j = gem_req("POST", f"{GEM_API}/v1beta/models/{m}:generateContent", key, json=body, timeout=(30, 600)).json()
             out = "".join(p.get("text", "") for p in j["candidates"][0]["content"]["parts"] if not p.get("thought"))
+            fr = j["candidates"][0].get("finishReason")
         except Exception as e:   # Gemini HTTP status, or "net" for timeouts / dropped connections (transient)
             code = str(e)[7:10] if str(e).startswith("Gemini ") else "net"
             errs.append(f"{m}{'+s' if search else ''}:{code}"); continue
         bad = quality(out, span, src_chars) if out.strip() else ["empty"]
+        if fr and fr != "STOP" and bad != ["empty"]: bad = bad + ["truncated"]   # MAX_TOKENS / other early stop
         if bad == ["empty"]: errs.append(f"{m}:empty"); continue
         name = m + (" +search" if search else "")
         if not bad:
             if errs: log("gemini fallbacks:", ", ".join(errs))
-            _gem_model = name; GEM_USED.append(name); return out
+            _gem_model = name; GEM_USED.append(name); gem_generate.bad = []; return out
         log("rejected", name, bad); errs.append(f"{m}:{'/'.join(bad)}"); cands.append((bad, name, out))
     if cands:   # nothing clean: take the least-bad answer (stray Arabic letters are mapped to Hebrew by tr_clean)
         w = {"arabic": 1, "short": 3, "unformatted": 4, "loop": 5}
         bad, name, out = min(cands, key=lambda c: sum(w.get(b, 2) for b in c[0]))
-        log("best available", name, bad, "| tried:", ", ".join(errs)); _gem_model = name; GEM_USED.append(name); return out
+        log("best available", name, bad, "| tried:", ", ".join(errs)); _gem_model = name; GEM_USED.append(name); gem_generate.bad = bad; return out
     if all(e[-3:] in ("429", "503", "500", "404", "net") or e.endswith(":empty") for e in errs) and any(e[-3:] not in ("404",) for e in errs): raise Busy("Gemini: " + ", ".join(errs))
     raise RuntimeError("Gemini: " + ", ".join(errs))
 class Busy(RuntimeError): pass   # quota/overload: retry on a later run instead of failing
+gem_generate.bad = []
+def incomplete(bad):
+    return "short" in bad or "truncated" in bad
 def gem_upload(key, path):
     size = os.path.getsize(path)
     r = gem_req("POST", GEM_API + "/upload/v1beta/files", key, json={"file": {"display_name": "shiur"}}, headers={
@@ -192,22 +201,48 @@ def parse(text, offset=0, span=0):
 def dur_of(path):
     r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], capture_output=True, text=True)
     return float(r.stdout.strip() or 0)
+def gem_audio_part(key, path, td, ctx, off, ln, depth=0):
+    cp = os.path.join(td, f"c{int(off)}_{int(ln)}.mp3")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", str(off), "-t", str(ln), "-i", path, "-ac", "1", "-b:a", "48k", cp], check=True)
+    f = gem_upload(key, cp)
+    try: out = gem_generate(key, {"file_data": {"mime_type": f["mimeType"], "file_uri": f["uri"]}}, ctx, span=ln)
+    finally:
+        try: gem_req("DELETE", GEM_API + "/v1beta/" + f["name"], key)
+        except Exception: pass
+    bad = list(gem_generate.bad)
+    if incomplete(bad) and ln > MIN_CHUNK * 1.5 and depth < 2:   # still short/cut: transcribe the two halves separately
+        log(f"chunk {int(off)}s+{int(ln)}s incomplete {bad}; splitting")
+        h = ln / 2
+        return gem_audio_part(key, path, td, ctx, off, h, depth + 1) + gem_audio_part(key, path, td, ctx, off + h, ln - h, depth + 1)
+    return parse_all(out, off, ln)
 def gem_audio(key, path, td, ctx=""):
     dur = dur_of(path)
     if dur > MAX_SECONDS: raise RuntimeError(f"השיעור ארוך מדי לתמלול ({int(dur // 60)} דקות)")
     out = []
-    for i, off in enumerate(range(0, int(dur) + 1, CHUNK)):
-        cp = os.path.join(td, f"c{i}.mp3")
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", str(off), "-t", str(CHUNK), "-i", path, "-ac", "1", "-b:a", "48k", cp], check=True)
-        f = gem_upload(key, cp)
-        try: out += parse_all(gem_generate(key, {"file_data": {"mime_type": f["mimeType"], "file_uri": f["uri"]}}, ctx, span=min(CHUNK, dur - off)), off, min(CHUNK, dur - off))
-        finally:
-            try: gem_req("DELETE", GEM_API + "/v1beta/" + f["name"], key)
-            except Exception: pass
+    for off in range(0, int(dur) + 1, CHUNK):
+        ln = min(CHUNK, dur - off)
+        if ln < 1: continue
+        out += gem_audio_part(key, path, td, ctx, off, ln)
     return out, dur
 def gem_youtube(key, vid, ctx="", dur=0):
-    segs = parse_all(gem_generate(key, {"file_data": {"file_uri": f"https://www.youtube.com/watch?v={vid}"}}, ctx, span=dur or 0), 0, dur or 0)
-    return segs, (segs[-1]["s"] if segs else 0)
+    """YouTube link -> Gemini. Long videos are transcribed in 12-minute clips (videoMetadata offsets)."""
+    dur = float(dur or 0)
+    fd = {"file_data": {"file_uri": f"https://www.youtube.com/watch?v={vid}"}}
+    if dur <= CHUNK * 1.25:
+        segs = parse_all(gem_generate(key, fd, ctx, span=dur), 0, dur)
+        if dur <= 0 or not (incomplete(gem_generate.bad) and dur > MIN_CHUNK * 1.5): return segs, (dur or (segs[-1]["s"] if segs else 0))
+    out = []
+    def clip(off, ln, depth=0):
+        part = dict(fd, videoMetadata={"startOffset": f"{int(off)}s", "endOffset": f"{int(round(off + ln))}s"})
+        res = gem_generate(key, part, ctx, span=ln); bad = list(gem_generate.bad)
+        if incomplete(bad) and ln > MIN_CHUNK * 1.5 and depth < 2:
+            log(f"clip {int(off)}s+{int(ln)}s incomplete {bad}; splitting"); h = ln / 2
+            return clip(off, h, depth + 1) + clip(off + h, ln - h, depth + 1)
+        return parse_all(res, off, ln)
+    for off in range(0, int(dur), CHUNK):
+        ln = min(CHUNK, dur - off)
+        if ln >= 1: out += clip(off, ln)
+    return out, dur
 
 # ---- YouTube captions (Hebrew; manual preferred, else auto) -> Gemini text-only formatting ----
 CAP_SRC = "כתוביות יוטיוב"
@@ -260,9 +295,16 @@ def yt_captions(vid):
 WHISPER_PRE = CAP_PRE.replace("טקסט כתוביות של יוטיוב (ייתכן שאוטומטיות, בלי פיסוק)", "טקסט שתומלל אוטומטית מההקלטה במודל ivrit.ai (Whisper), בלי חלוקה לפסקאות ועם פיסוק חלקי")
 def gem_captions(key, caps, ctx="", pre=None):
     dur = caps[-1][0] + 5; out = []
+    def part(lines, depth=0):
+        res = gem_generate(key, {"text": "\n".join(lines)}, ctx, pre or CAP_PRE, src_chars=sum(len(re.findall(r"[א-ת]", l)) for l in lines))
+        bad = list(gem_generate.bad)
+        if incomplete(bad) and len(lines) >= 8 and depth < 2:   # formatted text lost content: format the two halves separately
+            log(f"caption part ({len(lines)} lines) incomplete {bad}; splitting"); h = len(lines) // 2
+            return part(lines[:h], depth + 1) + part(lines[h:], depth + 1)
+        return parse_all(res, 0, 0)
     for off in range(0, int(dur) + 1, CHUNK):
         lines = [f"{_ts(a)} {b}" for a, b in caps if off <= a < off + CHUNK]
-        if lines: out += parse_all(gem_generate(key, {"text": "\n".join(lines)}, ctx, pre or CAP_PRE, src_chars=sum(len(re.findall(r"[א-ת]", l)) for l in lines)), 0, 0)
+        if lines: out += part(lines)
     return out, dur
 
 NO_WHISPER = CI or bool(os.environ.get("NO_WHISPER"))   # whisper on a CPU runner is far too slow (~8x realtime)

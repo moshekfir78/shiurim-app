@@ -977,6 +977,7 @@ async function organizeTr(s, c) {
     delete PTRJOB[s.uid]; clearInterval(tick);
     console.log('organized transcript', res.model, res.chunks + ' chunks', res.seconds + 's');
     await refreshTrView(s);
+    if (res.shortened) alert(`ב־${res.shortened} מתוך ${res.chunks} חלקים העריכה האוטומטית קיצרה את הטקסט גם אחרי ניסיון נוסף, ולכן בחלקים האלה נשמר הנוסח המקורי של התמלול במקום סיכום. התמלול המקורי שמור במלואו.`);
   } catch (e) {
     delete PTRJOB[s.uid]; clearInterval(tick);
     const box = $('#trbox');
