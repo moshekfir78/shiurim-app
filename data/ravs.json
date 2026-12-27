@@ -2439,5 +2439,16 @@
    "UCyekfYGDeH8nIZzHfpdy7Tw"
   ],
   "note": "Machon Meir rabbi; podcast feeds in data/podcasts.json"
+ },
+ "bac": {
+  "name": "בית אבי חי",
+  "keywords": [],
+  "ownChannels": [],
+  "scanChannels": [],
+  "search": [],
+  "excludeTitle": [],
+  "excludeChannels": [],
+  "institution": true,
+  "note": "imported by importers/bac.py, not youtube.py"
  }
 }
