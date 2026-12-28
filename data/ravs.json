@@ -2450,5 +2450,93 @@
   "excludeChannels": [],
   "institution": true,
   "note": "imported by importers/bac.py, not youtube.py"
+ },
+ "hartman": {
+  "name": "מכון שלום הרטמן",
+  "keywords": [],
+  "ownChannels": [],
+  "scanChannels": [],
+  "search": [],
+  "excludeTitle": [],
+  "excludeChannels": [],
+  "institution": true,
+  "note": "imported by importers/institutions.py, not youtube.py"
+ },
+ "herzog": {
+  "name": "המכללה האקדמית הרצוג",
+  "keywords": [],
+  "ownChannels": [],
+  "scanChannels": [],
+  "search": [],
+  "excludeTitle": [],
+  "excludeChannels": [],
+  "institution": true,
+  "note": "imported by importers/institutions.py, not youtube.py"
+ },
+ "hadar": {
+  "name": "מכון הדר ישראל",
+  "keywords": [],
+  "ownChannels": [],
+  "scanChannels": [],
+  "search": [],
+  "excludeTitle": [],
+  "excludeChannels": [],
+  "institution": true,
+  "note": "imported by importers/institutions.py, not youtube.py"
+ },
+ "nli": {
+  "name": "הספרייה הלאומית",
+  "keywords": [],
+  "ownChannels": [],
+  "scanChannels": [],
+  "search": [],
+  "excludeTitle": [],
+  "excludeChannels": [],
+  "institution": true,
+  "note": "imported by importers/institutions.py, not youtube.py"
+ },
+ "vanleer": {
+  "name": "מכון ון ליר בירושלים",
+  "keywords": [],
+  "ownChannels": [],
+  "scanChannels": [],
+  "search": [],
+  "excludeTitle": [],
+  "excludeChannels": [],
+  "institution": true,
+  "note": "imported by importers/institutions.py, not youtube.py"
+ },
+ "shazar": {
+  "name": "מרכז זלמן שזר",
+  "keywords": [],
+  "ownChannels": [],
+  "scanChannels": [],
+  "search": [],
+  "excludeTitle": [],
+  "excludeChannels": [],
+  "institution": true,
+  "note": "imported by importers/institutions.py, not youtube.py"
+ },
+ "maalegilboa": {
+  "name": "ישיבת מעלה גלבוע",
+  "keywords": [],
+  "ownChannels": [],
+  "scanChannels": [],
+  "search": [],
+  "excludeTitle": [],
+  "excludeChannels": [],
+  "institution": true,
+  "note": "imported by importers/institutions.py, not youtube.py"
+ },
+ "steinsaltz": {
+  "name": "מרכז שטיינזלץ",
+  "keywords": [],
+  "ownChannels": [],
+  "scanChannels": [],
+  "search": [],
+  "excludeTitle": [],
+  "excludeChannels": [],
+  "institution": true,
+  "note": "imported by importers/institutions.py, not youtube.py"
  }
 }
