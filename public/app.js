@@ -41,9 +41,144 @@ const tColor = id => TCOL[[...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>
 window.setRav = r => { LS.set('rav', r); setF('r', r) };
 function ravChips() {
   const r = curRav();
-  return `<div class="chips ravs"><a class="chip ${!r ? 'sel' : ''}" onclick="setRav('')">כל הרבנים<b>${DB.shiurim.length}</b></a>` +
-    DB.ravs.filter(x => x.count).map(x => `<a class="chip rc ${r === x.id ? 'sel' : ''}" style="--c:${ravColor(x.id)}" onclick="setRav('${x.id}')">${av(x.id)}${esc(x.name)}<b>${x.count}</b></a>`).join('') + '</div>';
+  const option = (id, name, count) => {
+    const selected = r === id;
+    return '<button type="button" class="rf-option' + (selected ? ' selected' : '') + '" data-rf-id="' + esc(id) + '"' + (selected ? ' aria-current="true"' : '') + '>' +
+      (id ? av(id) : '<i class="rf-all" aria-hidden="true"></i>') +
+      '<span class="rf-name">' + esc(name) + '</span><span class="rf-count">' + esc(count) + '</span>' +
+      '<span class="rf-check" aria-hidden="true">' + (selected ? '✓' : '') + '</span></button>';
+  };
+  return '<div class="rf" dir="rtl">' +
+    '<div class="rf-bar"><button type="button" class="rf-trigger' + (r ? ' active' : '') + '" aria-haspopup="dialog" aria-expanded="false" aria-controls="rfPanel">' +
+    '<svg class="rf-filter-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>' +
+    '<span class="rf-label">רב:</span><span class="rf-current">' + esc(r ? (ravName(r) || r) : 'כל הרבנים') + '</span>' +
+    '<svg class="rf-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>' +
+    (r ? '<button type="button" class="rf-clear" data-rf-id="" aria-label="ניקוי הסינון והצגת כל הרבנים">ניקוי סינון</button>' : '') +
+    '</div><div class="rf-overlay" hidden>' +
+    '<div class="rf-backdrop" data-rf-close></div>' +
+    '<div class="rf-panel" id="rfPanel" role="dialog" aria-labelledby="rfTitle" tabindex="-1">' +
+    '<div class="rf-head"><span id="rfTitle">סינון לפי רב או מוסד</span><button type="button" class="rf-close" data-rf-close aria-label="סגירה">×</button></div>' +
+    '<input type="search" class="rf-search" placeholder="חיפוש רב או מוסד…" aria-label="חיפוש רב או מוסד" autocomplete="off" enterkeyhint="search">' +
+    '<div class="rf-list">' + option('', 'כל הרבנים', DB.shiurim.length) +
+    DB.ravs.filter(x => x.count).map(x => option(x.id, x.name, x.count)).join('') +
+    '<div class="rf-empty" role="status" hidden>לא נמצאו רבנים או מוסדות התואמים לחיפוש</div></div>' +
+    '</div></div></div>';
 }
+
+const rfMobile = window.matchMedia('(max-width: 699px)');
+const rfNorm = s => String(s || '').normalize('NFKD').replace(/[\u0591-\u05c7\u0300-\u036f\u200e\u200f]/g, '').replace(/["'״׳“”‘’\-־]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+function rfFilter(root) {
+  const words = rfNorm(root.querySelector('.rf-search').value).split(' ').filter(Boolean);
+  let n = 0;
+  root.querySelectorAll('.rf-option').forEach(o => {
+    const id = o.dataset.rfId;
+    const match = !words.length || (id !== '' && words.every(w => rfNorm(o.querySelector('.rf-name').textContent).includes(w)));
+    // The option to return to all rabbis always remains available.
+    o.hidden = id !== '' && !match;
+    if (!o.hidden && id !== '') n++;
+  });
+  root.querySelector('.rf-empty').hidden = !words.length || n > 0;
+  root.querySelector('.rf-list').scrollTop = 0;
+}
+function rfIsOpen() { const o = document.querySelector('.rf-overlay'); return !!o && !o.hidden; }
+function rfSync() {
+  const open = rfIsOpen(), panel = document.querySelector('.rf-panel');
+  document.body.classList.toggle('rf-locked', open && rfMobile.matches);
+  if (panel) {
+    if (open && rfMobile.matches) panel.setAttribute('aria-modal', 'true');
+    else panel.removeAttribute('aria-modal');
+  }
+}
+function rfSetOpen(root, open, restoreFocus = false) {
+  root.querySelector('.rf-overlay').hidden = !open;
+  root.querySelector('.rf-trigger').setAttribute('aria-expanded', String(open));
+  if (open) {
+    root.querySelector('.rf-search').value = '';
+    rfFilter(root);
+    rfSync();
+    const panel = root.querySelector('.rf-panel'), list = root.querySelector('.rf-list');
+    if (rfMobile.matches) panel.focus({ preventScroll: true });
+    else root.querySelector('.rf-search').focus({ preventScroll: true });
+    const selected = root.querySelector('.rf-option.selected');
+    if (selected && selected.offsetTop > list.offsetTop) {
+      const top = selected.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      if (top + selected.offsetHeight > list.clientHeight) list.scrollTop = top - list.clientHeight / 2;
+    }
+  } else {
+    rfSync();
+    if (restoreFocus) root.querySelector('.rf-trigger').focus({ preventScroll: true });
+  }
+}
+let rfRestoreFocus = null;
+function rfSelect(id) {
+  const root = document.querySelector('.rf');
+  if (root) rfSetOpen(root, false, true);
+  const before = location.hash;
+  window.setRav(id);
+  if (location.hash !== before) rfRestoreFocus = location.hash;
+  else { const t = document.querySelector('.rf-trigger'); if (t) t.focus({ preventScroll: true }); }
+}
+document.addEventListener('click', e => {
+  const root = document.querySelector('.rf');
+  if (!root) return;
+  const path = e.composedPath();
+  if (path.includes(root.querySelector('.rf-trigger'))) {
+    rfSetOpen(root, !rfIsOpen(), true);
+    return;
+  }
+  const choice = path.find(n => n instanceof Element && n.matches('[data-rf-id]'));
+  if (choice && root.contains(choice)) { rfSelect(choice.dataset.rfId); return; }
+  if (path.some(n => n instanceof Element && n.hasAttribute('data-rf-close'))) {
+    rfSetOpen(root, false, true); return;
+  }
+  if (rfIsOpen() && !path.includes(root.querySelector('.rf-panel'))) rfSetOpen(root, false);
+});
+document.addEventListener('input', e => {
+  if (e.target.matches('.rf-search')) rfFilter(e.target.closest('.rf'));
+});
+document.addEventListener('keydown', e => {
+  const root = document.querySelector('.rf');
+  if (!root) return;
+  if (!rfIsOpen()) {
+    if (e.key === 'ArrowDown' && e.target.matches('.rf-trigger')) { e.preventDefault(); rfSetOpen(root, true); }
+    return;
+  }
+  if (e.key === 'Escape') {
+    e.preventDefault(); e.stopPropagation(); rfSetOpen(root, false, true); return;
+  }
+  const panel = root.querySelector('.rf-panel');
+  const visible = [...root.querySelectorAll('.rf-option')].filter(o => !o.hidden);
+  const search = root.querySelector('.rf-search');
+  if (e.isComposing) return;
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && panel.contains(e.target)) {
+    const i = visible.indexOf(e.target);
+    if (i >= 0 || e.target === search || e.target === panel) {
+      e.preventDefault();
+      if (e.key === 'ArrowDown') visible[Math.min(i + 1, visible.length - 1)]?.focus();
+      else if (i > 0) visible[i - 1].focus();
+      else search.focus();
+    }
+  } else if (e.key === 'Enter' && e.target === search) {
+    e.preventDefault();
+    if (rfNorm(search.value)) {
+      const first = visible.find(o => o.dataset.rfId !== '');
+      if (first) rfSelect(first.dataset.rfId);
+    }
+  } else if (e.key === 'Tab' && rfMobile.matches) {
+    const items = [...panel.querySelectorAll('button,input')].filter(o => !o.hidden && o.getClientRects().length);
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === panel || !panel.contains(document.activeElement))) {
+      e.preventDefault(); last?.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !panel.contains(document.activeElement))) {
+      e.preventDefault(); first?.focus();
+    }
+  }
+});
+document.addEventListener('focusin', e => {
+  const root = document.querySelector('.rf');
+  if (root && rfIsOpen() && !rfMobile.matches && !root.contains(e.target)) rfSetOpen(root, false);
+});
+rfMobile.addEventListener('change', rfSync);
 
 // ---------- YouTube embed ----------
 // The embed always carries origin + widget_referrer (YouTube refuses embeds without a referrer - error 153) and
@@ -1002,13 +1137,43 @@ async function reqTr(s, mode) {
   const r = LS.get('trReq', {}); r[s.uid] = { at: Date.now(), mode }; LS.set('trReq', r); TRST = null; renderTr(s);
 }
 let TRSEARCH = null;
+let rfRenderedHash = null;
 function render() {
   if (!DB) return;
   const [h0, qs] = location.hash.replace(/^#\/?/, '').split('?'); Q = new URLSearchParams(qs || ''); Q.delete('x');
   const parts = h0.split('/');
   const view = views[parts[0]] ? parts[0] : 'home';
   const arg = parts.slice(1).map(decodeURIComponent).join('/');
+  let savedFilter = null;
+  if (rfRenderedHash === location.hash && rfIsOpen()) {
+    const prev = document.querySelector('.rf'), input = prev.querySelector('.rf-search');
+    savedFilter = { query: input.value, scroll: prev.querySelector('.rf-list').scrollTop,
+      focus: prev.contains(document.activeElement), searching: document.activeElement === input,
+      start: input.selectionStart, end: input.selectionEnd };
+  }
   app.innerHTML = views[view](arg);
+  rfRenderedHash = location.hash;
+  const nextFilter = document.querySelector('.rf');
+  if (savedFilter && nextFilter) {
+    nextFilter.querySelector('.rf-overlay').hidden = false;
+    nextFilter.querySelector('.rf-trigger').setAttribute('aria-expanded', 'true');
+    const input = nextFilter.querySelector('.rf-search');
+    input.value = savedFilter.query;
+    rfFilter(nextFilter);
+    nextFilter.querySelector('.rf-list').scrollTop = savedFilter.scroll;
+    if (savedFilter.focus) {
+      if (savedFilter.searching) {
+        input.focus({ preventScroll: true });
+        if (savedFilter.start !== null) input.setSelectionRange(savedFilter.start, savedFilter.end);
+      } else nextFilter.querySelector('.rf-panel').focus({ preventScroll: true });
+    }
+  }
+  rfSync();
+  if (rfRestoreFocus !== null) {
+    const t = document.querySelector('.rf-trigger');
+    if (t && rfRestoreFocus === location.hash) t.focus({ preventScroll: true });
+    rfRestoreFocus = null;
+  }
   const tabOf = { s: '', chag: 'par', series: 'series' };
   document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('act', a.dataset.tab === (view in tabOf ? tabOf[view] : view)));
 }
