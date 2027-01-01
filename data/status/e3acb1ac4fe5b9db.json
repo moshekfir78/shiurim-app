@@ -1,1 +1,1 @@
-{"podcast:meir-vered:https://meirtv.com/shiurim/403204/": {"status": "working", "at": "2026-12-31T23:01:27.866013+00:00", "issue": null}}
+{"podcast:meir-vered:https://meirtv.com/shiurim/403204/": {"status": "done", "at": "2027-01-01T00:18:52.771485+00:00", "issue": null, "seconds": 4614, "audioSeconds": 2644, "model": "ivrit-ai/whisper-large-v3-turbo-ct2 + gemini-3-flash-preview / gemini-3.8-flash", "source": "ivrit.ai · מהיר", "mode": "fast"}}
